@@ -341,6 +341,7 @@ export class Geometry extends EventDispatcher {
   verticesNeedUpdate: boolean = false;
   elementsNeedUpdate: boolean = false;
   normalsNeedUpdate: boolean = false;
+  alphasNeedUpdate: boolean = false; // per-vertex alpha only (GLModel.syncAtomOpacities)
   colorsNeedUpdate: boolean = false;
   buffersNeedUpdate: boolean = false;
   /** Four-vertex, two-triangle imposters; set before allocating geometry groups. */
