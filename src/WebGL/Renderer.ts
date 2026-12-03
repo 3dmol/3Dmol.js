@@ -1955,33 +1955,40 @@ export class Renderer {
       // Each group has a render record, but the first update uploads all dirty groups.
       // Avoid rescanning them for every subsequent record, or for an unchanged view.
       if (!geometry.verticesNeedUpdate && !geometry.elementsNeedUpdate &&
-          !geometry.colorsNeedUpdate && !geometry.normalsNeedUpdate) {
+          !geometry.colorsNeedUpdate && !geometry.normalsNeedUpdate &&
+          !geometry.alphasNeedUpdate) {
         geometry.buffersNeedUpdate = false;
         return;
       }
 
-      // Animation fast path: when positions are the only thing that moved, respecify the
-      // position buffers alone rather than reallocating every array in the group. Colors or
-      // elements going dirty (or a group whose buffers don't exist yet) falls back to the full
-      // upload -- which is also what happens on the first build, since initGeometryBuffers
-      // marks colors dirty alongside vertices.
-      var positionsOnly =
-        (geometry.verticesNeedUpdate || geometry.normalsNeedUpdate) &&
+      // Animation fast path: when only positions (syncAtomPositions, syncSphereRadii) and/or
+      // per-vertex alpha (syncAtomOpacities) moved, respecify just those buffers rather than
+      // reallocating every array in the group. Colors or elements going dirty (or a group whose
+      // buffers don't exist yet) falls back to the full upload -- which is also what happens on
+      // the first build, since initGeometryBuffers marks colors dirty alongside vertices.
+      var partialUpload =
+        (geometry.verticesNeedUpdate || geometry.normalsNeedUpdate || geometry.alphasNeedUpdate) &&
         !geometry.elementsNeedUpdate &&
         !geometry.colorsNeedUpdate;
 
       for (var g = 0, gl = geometry.geometryGroups.length; g < gl; g++) {
         geometryGroup = geometry.geometryGroups[g];
 
-        if (positionsOnly) {
-          if (!this.setPositionBuffersOnly(geometryGroup, geometry.verticesNeedUpdate, geometry.normalsNeedUpdate)) {
+        if (partialUpload) {
+          var wrote = true;
+          if (geometry.verticesNeedUpdate || geometry.normalsNeedUpdate)
+            wrote = this.setPositionBuffersOnly(geometryGroup, geometry.verticesNeedUpdate, geometry.normalsNeedUpdate);
+          if (wrote && geometry.alphasNeedUpdate)
+            wrote = this.setAlphaBufferOnly(geometryGroup);
+          if (!wrote) {
             this.setBuffers(geometryGroup, this._gl.STATIC_DRAW);
           }
         } else if (
           geometry.verticesNeedUpdate ||
           geometry.elementsNeedUpdate ||
           geometry.colorsNeedUpdate ||
-          geometry.normalsNeedUpdate
+          geometry.normalsNeedUpdate ||
+          geometry.alphasNeedUpdate
         ) {
           this.setBuffers(geometryGroup, this._gl.STATIC_DRAW);
         }
@@ -1990,6 +1997,7 @@ export class Renderer {
       geometry.verticesNeedUpdate = false;
       geometry.elementsNeedUpdate = false;
       geometry.normalsNeedUpdate = false;
+      geometry.alphasNeedUpdate = false;
       geometry.colorsNeedUpdate = false;
 
       geometry.buffersNeedUpdate = false;
@@ -2133,6 +2141,17 @@ export class Renderer {
     }
 
     return wrote;
+  }
+
+  // Opacity-only update (GLModel.syncAtomOpacities): respecify the per-vertex alpha buffer and
+  // nothing else. Same length guarantee as setPositionBuffersOnly -- opacity changes never add
+  // or remove vertices -- so bufferSubData fits the allocation bufferData made.
+  private setAlphaBufferOnly(geometryGroup): boolean {
+    if (!geometryGroup.alphaArray) return false;
+    if (geometryGroup.__webglAlphaBuffer === undefined || geometryGroup.__webglAlphaBuffer === null) return false;
+    this._gl.bindBuffer(this._gl.ARRAY_BUFFER, geometryGroup.__webglAlphaBuffer);
+    this._gl.bufferSubData(this._gl.ARRAY_BUFFER, 0, geometryGroup.alphaArray);
+    return true;
   }
 
   private setBuffers(geometryGroup, hint) {
