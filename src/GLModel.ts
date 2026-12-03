@@ -190,6 +190,20 @@ export class GLModel {
         geometry: Geometry; geoGroup: any; startv: number; radius: number; atom: number;
     }> | null = null;
 
+    // Translucent sphere imposters only (the per-atom opacity twin, issue #166). Their opacity
+    // is the twin's stride-1 alphaArray, four entries per atom (one per billboard corner), so
+    // changing it in place means rewriting those four values and re-uploading that one buffer.
+    // Atoms built opaque live in the opaque mesh, which has no alpha channel, and are not here.
+    // The renderer's back-to-front sort (sortAlphaQuads) permutes only the face array, never
+    // the vertex data, so a recorded startv stays valid across frames.
+    private _sphereAlphaMap: Array<{
+        geometry: Geometry; geoGroup: any; startv: number; atom: number;
+    }> | null = null;
+    // Set by setOpacityAnimated(): build the translucent twin even when every translucent sphere
+    // shares one opacity, so syncAtomOpacities() has per-vertex alpha to rewrite. Off by
+    // default, which keeps uniform-opacity models on the legacy whole-material path.
+    private _opacityAnimated = false;
+
     constructor(mid, options?, viewer?) {
 
         this.options = options || {};
@@ -790,6 +804,8 @@ export class GLModel {
         if (this._sphereRadiusMap && this._coordIndex) {
             const ai = this._coordIndex.get(atom);
             if (ai !== undefined) this._sphereRadiusMap.push({ geometry: geo, geoGroup: placed.geoGroup, startv: placed.startv, radius, atom: ai });
+            if (ai !== undefined && geo.alpha && this._sphereAlphaMap)
+                this._sphereAlphaMap.push({ geometry: geo, geoGroup: placed.geoGroup, startv: placed.startv, atom: ai });
         }
     };
 
@@ -1679,6 +1695,7 @@ export class GLModel {
         this._coordMap = [];
         this._coordMapComplete = true;
         this._sphereRadiusMap = [];
+        this._sphereAlphaMap = [];
         this._coordIndex = new Map();
         for (let ai = 0; ai < atoms.length; ai++) this._coordIndex.set(atoms[ai], ai);
         this._coordAtomCount = atoms.length;
@@ -1713,6 +1730,12 @@ export class GLModel {
             if (seenSphereOpacity === null) seenSphereOpacity = o;
             else if (o !== seenSphereOpacity) { sphereOpacityVaries = true; break; }
         }
+        // Whether per-atom alpha is in play, i.e. whether the translucent twin is built: either the
+        // spheres disagree (above), or the caller opted in with setOpacityAnimated() because it
+        // will change opacities in place later, which needs per-vertex alpha even when every
+        // translucent sphere starts at the same value.
+        const perAtomAlpha = sphereOpacityVaries ||
+            (this._opacityAnimated && seenSphereOpacity !== null && seenSphereOpacity < 1.0);
 
         if (options.supportsImposters) {
             // Each sphere, translucent sphere or joint-cap geometry emits at most one quad per atom.
@@ -1726,10 +1749,11 @@ export class GLModel {
             // Per-atom opacity (issue #166): translucent atoms get their OWN geometry so the
             // opaque ones stay in the opaque pass (see _transSphereGeo). Only this twin
             // allocates alphaArray; drawAtomImposter reroutes atoms with opacity < 1 into it.
-            // Built ONLY when opacities disagree: left null, the reroute in drawAtomImposter
-            // cannot fire, every sphere lands in sphereGeometry, and the whole feature is
-            // inert -- which is what keeps uniform-opacity models on their legacy path.
-            if (sphereOpacityVaries) {
+            // Built ONLY when opacities disagree (or setOpacityAnimated() opted in): left null,
+            // the reroute in drawAtomImposter cannot fire, every sphere lands in sphereGeometry,
+            // and the whole feature is inert -- which is what keeps uniform-opacity models on
+            // their legacy path.
+            if (perAtomAlpha) {
                 this._transSphereGeo = new Geometry(true, false, false, false, sphereVertexCapacity);
                 this._transSphereGeo.imposter = true;
                 this._transSphereGeo.alpha = true;
@@ -3477,6 +3501,67 @@ export class GLModel {
         }
 
         for (var d = 0; d < dirty.length; d++) dirty[d].normalsNeedUpdate = true;
+        return dirty.length > 0;
+    };
+
+    /** Keep translucent sphere imposters on the per-vertex alpha path even when they all share
+     * one opacity, so their opacity can later be changed in place with syncAtomOpacities().
+     *
+     * Without this, a model whose spheres all have the same opacity renders through a single
+     * translucent material (the long-standing behaviour), which has no per-atom channel to
+     * update. Atoms styled fully opaque (opacity 1) still go to the opaque mesh and cannot be
+     * faded in place, so give atoms that will fade a starting opacity below 1 (e.g. 0.99).
+     * Applies to this model only. Off by default. Changing the setting draws nothing itself: it
+     * marks the model's geometry for a rebuild, which happens on the next viewer.render().
+     *
+     * @param {boolean} animated - true (the default) to opt in, false to return to the
+     *        single-material path
+     */
+    public setOpacityAnimated(animated: boolean = true) {
+        if (this._opacityAnimated !== animated) {
+            this._opacityAnimated = animated;
+            this.molObj = null;
+        }
+    };
+
+    /** Change sphere-imposter opacities in place, without rebuilding geometry.
+     *
+     * `opacity` is called once per translucent sphere-imposter atom and returns its new opacity,
+     * clamped to [0, 1]. Only the per-vertex alpha buffer is rewritten and re-uploaded, so this
+     * is cheap enough to call every animation frame. Like syncSphereRadii() the change is
+     * transient: it does not touch atom styles, and a rebuild restores the styled opacities.
+     *
+     * Only atoms that were built translucent are covered: they live in the per-atom opacity
+     * mesh (issue #166). That mesh exists when sphere opacities disagree, or for any translucent
+     * value after setOpacityAnimated(). Requires a prior render.
+     *
+     * This call only writes the new values into the model's existing buffers; nothing is drawn
+     * until the next viewer.render(), which uploads the alpha buffer alone and redraws.
+     *
+     * @return true if opacities were written, false if there is nothing to update (no prior
+     *         render, a changed atom list, or no translucent sphere imposters in this model).
+     */
+    public syncAtomOpacities(opacity: (atom: AtomSpec) => number): boolean {
+        var map = this._sphereAlphaMap;
+        if (this.molObj === null || map === null || map.length === 0) return false;
+        var atoms = this.atoms;
+        if (atoms.length !== this._coordAtomCount) return false;
+
+        var dirty = [];
+        for (var i = 0, n = map.length; i < n; i++) {
+            var rec = map[i];
+            var alphaArray = rec.geoGroup.alphaArray;
+            if (!alphaArray) continue;
+
+            var a = +opacity(atoms[rec.atom]);
+            a = a > 1 ? 1 : (a >= 0 ? a : 0);   // NaN falls to 0 rather than poisoning the buffer
+            var o = rec.startv;                 // stride 1: indexed by vertex, not by float offset
+            alphaArray[o] = a; alphaArray[o + 1] = a; alphaArray[o + 2] = a; alphaArray[o + 3] = a;
+
+            if (dirty.indexOf(rec.geometry) < 0) dirty.push(rec.geometry);
+        }
+
+        for (var d = 0; d < dirty.length; d++) dirty[d].alphasNeedUpdate = true;
         return dirty.length > 0;
     };
 
