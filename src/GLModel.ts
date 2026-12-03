@@ -3565,6 +3565,49 @@ export class GLModel {
         return dirty.length > 0;
     };
 
+    /** Change sphere-imposter colors in place, without rebuilding geometry.
+     *
+     * The sibling of syncAtomOpacities(): `color` is called once per translucent sphere-imposter
+     * atom and returns its new color as a 0xRRGGBB number, or null/undefined to leave that atom
+     * as it is. Like opacity, the change is transient: atom styles are untouched, and a rebuild
+     * restores the styled colors.
+     *
+     * It covers the same atoms as syncAtomOpacities(): those in the per-atom opacity mesh
+     * (issue #166), which exists when sphere opacities disagree, or for any translucent value
+     * after setOpacityAnimated(). Requires a prior render. Nothing is drawn until the next
+     * viewer.render(), which uploads the color buffer alone and redraws.
+     *
+     * @return true if colors were written, false if there is nothing to update (no prior
+     *         render, a changed atom list, no translucent sphere imposters in this model, or
+     *         every atom left as it is).
+     */
+    public syncAtomColors(color: (atom: AtomSpec) => number | null | undefined): boolean {
+        var map = this._sphereAlphaMap;
+        if (this.molObj === null || map === null || map.length === 0) return false;
+        var atoms = this.atoms;
+        if (atoms.length !== this._coordAtomCount) return false;
+
+        var dirty = [];
+        for (var i = 0, n = map.length; i < n; i++) {
+            var rec = map[i];
+            var colorArray = rec.geoGroup.colorArray;
+            if (!colorArray) continue;
+
+            var c = color(atoms[rec.atom]);
+            if (c === null || c === undefined) continue;
+            var r = ((c >> 16) & 255) / 255, g = ((c >> 8) & 255) / 255, b = (c & 255) / 255;
+            for (var v = 0; v < 4; v++) {           // the imposter's four corners, stride 3
+                var o = (rec.startv + v) * 3;
+                colorArray[o] = r; colorArray[o + 1] = g; colorArray[o + 2] = b;
+            }
+
+            if (dirty.indexOf(rec.geometry) < 0) dirty.push(rec.geometry);
+        }
+
+        for (var d = 0; d < dirty.length; d++) dirty[d].colorsOnlyNeedUpdate = true;
+        return dirty.length > 0;
+    };
+
     /** Manage this model's renderable object in the supplied group, rebuilding it when necessary.
      *
      * @param {Object3D} group
