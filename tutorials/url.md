@@ -66,6 +66,8 @@ Repeat structure parameters to load multiple models, for example `?pdb=1YCR&url=
 
 Multiframe structures load as trajectories by default. Add `frames=false` after a source to load only its first model instead, for example `?url=motion.xyz&type=xyz&frames=false&style=stick`. As with `type`, this setting applies to the most recent source.
 
+PyMOL sessions open at their saved state. Use `?url=example.pse&frames=true` to load their states as a trajectory.
+
 Use `frame=N` to choose a zero-based trajectory frame. Any integer is accepted and wraps modulo the number of frames: `frame=-1` selects the last frame and `frame=-2` the second-to-last. For a trajectory with ten frames, `frame=10` selects frame zero and `frame=12` selects frame two.
 
 
@@ -114,7 +116,7 @@ After specifying a structure and (optionally) selecting a set of atoms, styles c
 
 ##### Molecular Styles #####
 
-The available molecular styles are **line** (default), **cross**, **cartoon**, **stick**, and **sphere**. The viewer initially applies the **line** style to all atoms in the structure. Each `style` directive replaces the representations on its selected atoms; atoms outside that selection keep their existing representations.
+The available molecular styles are **line** (default), **cross**, **cartoon**, **stick**, and **sphere**. The viewer initially applies the **line** style to all atoms in the structure. PyMOL sessions start with their saved atom styles. Each `style` directive replaces the representations on its selected atoms; atoms outside that selection keep their existing representations.
 
 To render GFP with a **cartoon** representation, enter
 

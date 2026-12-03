@@ -16,6 +16,9 @@ import { CC, ColorschemeSpec, ColorSpec, elementColors } from "./colors";
 import { AtomSelectionSpec, AtomSpec } from "./specs";
 import { adjustVolumeStyle, extend, getColorFromStyle, getElement, getExtent, getPropertyRange, isEmptyObject, makeFunction, mergeGeos, PausableTimer } from "./utilities";
 import { encodeSceneValue, decodeSceneValue, snapshotGeometry, restoreGeometry } from './SceneState';
+import { isPSEFormat } from './parsers/formats';
+import { PSE } from './parsers/PSE';
+import { pymolCamera } from './parsers/utils/pymolScene';
 
 export const CONTEXTS_PER_VIEWPORT = 16;
 
@@ -4220,13 +4223,96 @@ export class GLViewer {
     };
 
     /**
+     * Append the visible molecular objects from the saved PyMOL state as separate
+     * models. Restore its view, background, supported atom representations, static
+     * labels, distances and molecular surfaces. Resolves after surfaces are ready.
+     * For coordinates and atom styles alone, use addModel(data, "pse").
+     * @param {ArrayBuffer|Uint8Array|string} data - PSE bytes or base64.
+     * @returns {Promise} Newly added models, labels, shapes, surface IDs, and a list
+     * of unsupported features encountered. See {@tutorial pymol_sessions}.
+     */
+    public async addPymolSession(data: ArrayBuffer | Uint8Array | string) {
+        const parsed = PSE(data, {multimodel: true});
+        const scene = parsed.pymol;
+        const models = this.addParsedModels(parsed, this.getModelOpt(undefined));
+        const labels: Label[] = [], shapes: GLShape[] = [], surfaces: number[] = [];
+        const pending: Promise<number>[] = [];
+        try {
+            for (const model of models) {
+                const atoms = model.selectedAtoms({});
+                for (const atom of atoms) {
+                    const props = atom.properties;
+                    if (props?.pymolLabel) {
+                        const position = {x: atom.x, y: atom.y, z: atom.z};
+                        labels.push(this.addLabel(props.pymolLabel, {position, showBackground: false,
+                            fontColor: props.pymolLabelColor ?? atom.color}, undefined, true));
+                    }
+                }
+                for (const wireframe of [false, true]) {
+                    const byOpacity = new Map<number, number[]>();
+                    const palette: Record<string, ColorSpec> = {};
+                    const prop = wireframe ? 'pymolMeshColor' : 'surfaceColor';
+                    for (const atom of atoms) {
+                        const props = atom.properties;
+                        if (!(wireframe ? props?.pymolMesh : props?.pymolSurface)) continue;
+                        const opacity = wireframe ? 1 : props.pymolSurfaceOpacity ?? 1;
+                        if (!byOpacity.has(opacity)) byOpacity.set(opacity, []);
+                        byOpacity.get(opacity).push(atom.index);
+                        const color = wireframe ? props.pymolMeshColor : atom.surfaceColor;
+                        if (typeof color === 'number') palette[color] = color;
+                    }
+                    for (const [opacity, indices] of byOpacity) {
+                        const style = {opacity, wireframe, colorscheme: {prop, map: palette}};
+                        const surface = this.addSurface(SurfaceType.SES, style,
+                            {model: model.getID(), index: indices}, {model: model.getID()});
+                        surfaces.push(surface.surfid);
+                        pending.push(surface);
+                    }
+                }
+            }
+            for (const {start, end, color, labelColor, digits, dashLength, gapLength, dash, label} of scene.distances) {
+                const length = Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z);
+                // Keep very long measurements finite in the dashed-line tessellator.
+                if (dash && length > 0) {
+                    shapes.push(this.addLine({start, end, color, dashed: gapLength > 0 && dashLength > 0,
+                        dashLength: Math.max(dashLength, length / 512), gapLength}));
+                }
+                if (label) {
+                    const position = {x: (start.x + end.x) / 2, y: (start.y + end.y) / 2, z: (start.z + end.z) / 2};
+                    labels.push(this.addLabel(length.toFixed(digits), {position, fontColor: labelColor, showBackground: false}, undefined, true));
+                }
+            }
+            await Promise.all(pending);
+            if (!this.isDestroyed()) {
+                this.setBackgroundColor(scene.backgroundColor, 1);
+                const camera = pymolCamera(scene.view, this.CAMERA_Z);
+                if (camera) {
+                    this.setCameraParameters({orthographic: camera.orthographic, fov: camera.fov});
+                    this.setSlab(camera.near, camera.far);
+                    this.setView(camera.view);
+                } else if (models.length) this.zoomTo({model: models.map(m => m.getID())});
+                this.render();
+            }
+        } catch (error) {
+            if (!this.isDestroyed()) {
+                surfaces.forEach(id => this.removeSurface(id));
+                this.removeLabels(labels);
+                shapes.forEach(shape => this.removeShape(shape));
+                models.forEach(model => { if (this.getModel(model.getID()) === model) this.removeModel(model); });
+            }
+            throw error;
+        }
+        return {models, labels, shapes, surfaces, unsupported: scene.unsupported};
+    }
+
+    /**
      * Parse a multimodel file into separate models in this viewer.
      * For a single model with animation frames, use {@link GLViewer#addModelsAsFrames}.
      * For one combined model, use {@link GLViewer#addAsOneMolecule}.
      *
      * @param {string|ArrayBuffer|Uint8Array|Object} data - File contents or parser-specific input.
      * @param {string} format - Input format (see {@link FileFormats}).
-     * @param {ParserOptionsSpec} [options] - Parser options; multimodel and frames are enabled internally.
+     * @param {ParserOptionsSpec} [options] - Parser options. PSE uses the saved state of each molecular object.
      * @return {Array<GLModel>} The viewer's complete model array, including pre-existing
      * models and any empty slots left by model removal; not only the newly added models.
      * @example <caption>Load both structures as independently styled models.</caption>
@@ -4253,11 +4339,16 @@ export class GLViewer {
     public addModels(data, format: string, options?) {
         options = this.getModelOpt(options);
         options.multimodel = true;
-        options.frames = true;
+        options.frames = !isPSEFormat(format); // PSE objects coexist in one state.
 
         var modelatoms = GLModel.parseMolData(data, format, options);
+        this.addParsedModels(modelatoms, options);
+        return this.models;
+    };
 
-        for (var i = 0; i < modelatoms.length; i++) {
+    private addParsedModels(modelatoms, options): GLModel[] {
+        const added: GLModel[] = [];
+        for (let i = 0; i < modelatoms.length; i++) {
             var newModel = new GLModel(this.models.length, options, this);
             newModel.setAtomDefaults(modelatoms[i]);
             newModel.addFrame(modelatoms[i]);
@@ -4266,10 +4357,10 @@ export class GLViewer {
                 newModel.setModelData(modelatoms.modelData[i]);
             newModel.setDontDuplicateAtoms(!options.duplicateAssemblyAtoms);
             this.models.push(newModel);
+            added.push(newModel);
         }
-
-        return this.models;
-    };
+        return added;
+    }
 
     /**
      * Create and add model to viewer. Given multimodel file and its format,

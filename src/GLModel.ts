@@ -14,6 +14,7 @@ import { elementColors } from "./colors";
 import { get, deepCopy, extend, getExtent, getAtomProperty, makeFunction, getPropertyRange, specStringToObject, getbin, getColorFromStyle, inflateString } from "./utilities";
 import { Gradient, GradientType } from "./Gradient";
 import { Parsers } from "./parsers";
+import { isPSEFormat } from "./parsers/formats";
 import { NetCDFReader } from "netcdfjs"
 import { AtomSelectionSpec, AtomSpec } from "./specs";
 import { GLViewer } from "GLViewer";
@@ -2420,7 +2421,7 @@ export class GLModel {
             let atom = atoms[i];
             if (atom) {
                 atom.style = atom.style || deepCopy(GLModel.defaultAtomStyle);
-                atom.color = atom.color || this.ElementColors[atom.elem] || this.defaultColor;
+                atom.color = atom.color ?? this.ElementColors[atom.elem] ?? this.defaultColor;
                 atom.model = this.id;
                 if (atom.clickable || atom.hoverable)
                     atom.intersectionShape = { sphere: [], cylinder: [], line: [], triangle: [] };
@@ -2432,11 +2433,11 @@ export class GLModel {
      * selects the first nonempty frame. Later loads append atoms to the current frame
      * unless options.frames is true. Use options.multimodel to read multiple structures.
      *
-     * @param {string|ArrayBuffer} data - atom structure file input data string, for gzipped input use ArrayBuffer
+     * @param {string|ArrayBuffer|Uint8Array} data - File contents. Binary formats accept bytes.
      * @param {string} format - input file string format (e.g 'pdb', 'sdf', 'sdf.gz', etc.)
      * @param {ParserOptionsSpec} options - format dependent options. Attributes depend on the input format
      */
-    public addMolData(data: string | ArrayBuffer, format: string, options: ParserOptionsSpec = {}) {
+    public addMolData(data: string | ArrayBuffer | Uint8Array, format: string, options: ParserOptionsSpec = {}) {
         var parsedAtoms = GLModel.parseMolData(data, format, options);
         this.dontDuplicateAtoms = !options.duplicateAssemblyAtoms;
         var mData = parsedAtoms.modelData;
@@ -2456,12 +2457,12 @@ export class GLModel {
         }
 
         if (this.frames.length == 0) { //first call
-            // Build frames and modelDatas in one pass, skipping empty frames.
-            // modelDatas (from SDF parsing) uses raw parsed indices, so we
-            // compact it here to stay aligned with this.frames.
+            // Empty PSE states have a position on the animation timeline.
+            const keepEmptyStates = parsedAtoms.pymol && options.frames && !options.onemol;
+            // Keep metadata aligned when other parsers omit empty frames.
             const remapped = this.modelDatas ? [] as any[] : null;
             for (let i = 0; i < parsedAtoms.length; i++) {
-                if (parsedAtoms[i].length != 0) {
+                if (parsedAtoms[i].length || keepEmptyStates) {
                     this.frames.push(parsedAtoms[i]);
                     if (remapped) remapped.push(this.modelDatas[i] || null);
                 }
@@ -3889,11 +3890,14 @@ export class GLModel {
         return values;
     };
 
-    static parseMolData(data?: string | ArrayBuffer, format: string = "", options?: ParserOptionsSpec) {
+    static parseMolData(data?: string | ArrayBuffer | Uint8Array, format: string = "", options?: ParserOptionsSpec) {
         if (!data)
             return []; //leave an empty model
 
-        if (/\.gz$/.test(format)) {
+        // PSE handles both outer compression and PyMOL's internal compressed pickle.
+        if (isPSEFormat(format)) {
+            format = 'pse';
+        } else if (/\.gz$/.test(format)) {
             //unzip gzipped files
             format = format.replace(/\.gz$/, '');
             try {

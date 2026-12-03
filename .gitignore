@@ -21,6 +21,7 @@ nbproject
 PUBLISH
 THOUGHTS
 /tests/jest/render.test.js
+paper/talk/.ipynb_checkpoints
 
 #Ignoring Virtual Environments for the Active Learning Environment Project
 .env

@@ -1833,6 +1833,10 @@ export interface LineSpec extends ShapeSpec {
     end?: XYZ;
     /** make dashed */
     dashed?: boolean;
+    /** Length of each dash in model units. */
+    dashLength?: number;
+    /** Distance between successive dashes in model units. */
+    gapLength?: number;
 };
 
 /**

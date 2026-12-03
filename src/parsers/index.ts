@@ -13,6 +13,7 @@ import { PRMTOP } from "./PRMTOP";
 import { GRO } from "./GRO";
 import { LAMMPSTRJ } from "./LAMMPSTRJ";
 import {BCIF} from "./BCIF";
+import { PSE } from "./PSE";
 
 export { bondLength, setBondLength } from './utils/bondLength';
 
@@ -35,6 +36,7 @@ export { bondLength, setBondLength } from './utils/bondLength';
 * @prop pdb The venerable Protein Data Bank format
 * @prop pdbqt AutoDock PDBQT format
 * @prop pqr PDB-like format with charge and radius, stored in atom properties. Charges are available as properties.charge and properties.partialCharge.
+* @prop pse PyMOL session, as binary data or a base64 string. Loads visible molecular objects and their atom styles. See {@link GLViewer#addPymolSession} to restore the saved view and annotations.
 * @prop prmtop Amber topology file, must add coordinates
 * @prop sdf MDL MOL/SDF format, including V2000, V3000, multiple models, and metadata
 * @prop vasp VASP format (CONTCAR, POSCAR)
@@ -71,6 +73,8 @@ export const Parsers = {
   PDBQT: PDB,
   pqr: PQR,
   PQR,
+  pse: PSE,
+  PSE,
   mmtf:MMTFparser, //need to avoid name collision
   MMTF:MMTFparser,
   prmtop: PRMTOP,
@@ -81,4 +85,4 @@ export const Parsers = {
   LAMMPSTRJ,
   bcif: BCIF,
   BCIF
-} as Record<string, (str: string, options: ParserOptionsSpec) => any>;
+} as Record<string, (str: string, options: ParserOptionsSpec) => any> & { pse: typeof PSE, PSE: typeof PSE };

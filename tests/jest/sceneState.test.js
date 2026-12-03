@@ -30,6 +30,30 @@ function viewer() {
 
 function parts(state) { return roundtrip({ shapes: state.shapes, labels: state.labels, surfaces: state.surfaces, view: state.view }); }
 
+test('imports the saved PyMOL view, molecular surface, distance and labels alongside existing models', async () => {
+    const target = viewer();
+    const existing = target.addModel(xyz, 'xyz');
+    const bytes = require('node:fs').readFileSync(require('node:path').join(__dirname, '../parsers_tests/fixtures/styled-session.pse'));
+    const imported = await target.addPymolSession(bytes);
+    expect(target.getModels()).toEqual([existing, ...imported.models]);
+    expect(imported.models.map(model => model.getInternalState().modelData.name)).toEqual(['pair', 'marker']);
+    expect(imported.labels.map(label => label.text)).toEqual(['zinc', '2.0']);
+    expect(imported.shapes).toHaveLength(1);
+    expect(imported.surfaces).toHaveLength(2);
+    const scene = target.getInternalState();
+    for (const surface of scene.surfaces) {
+        expect(surface.allsel.model).toBe(imported.models[1].getID());
+        expect(surface.parts[0].geometry.groups[0].vertices).toBeGreaterThan(0);
+    }
+    expect(scene.surfaces.map(surface => surface.style.wireframe)).toEqual([false, true]);
+    expect(scene.surfaces[1].style.colorscheme.map[0xff00ff]).toBe(0xff00ff);
+    expect(scene.view).toMatchObject({backgroundColor: 0xffffff, projection: 'perspective', slab: {near: -10, far: 50}});
+    const view = target.getView();
+    expect(view[3]).toBe(100);
+    expect(view[5]).toBeCloseTo(Math.sin(Math.PI / 12));
+    expect(view[7]).toBeCloseTo(Math.cos(Math.PI / 12));
+});
+
 test('JSON roundtrip preserves compound/custom shapes, labels, transformed masked volumes and surface geometry', async () => {
     const source = viewer(), target = viewer();
     source.addModel('2\natoms\nC -1 0 0\nO 1 0 0\n', 'xyz');

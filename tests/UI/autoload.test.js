@@ -5,13 +5,18 @@ const path = require('path');
 const ts = require('typescript');
 const { JSDOM } = require('jsdom');
 
-const source = fs.readFileSync(path.join(__dirname, '../../src/autoload.ts'), 'utf8');
-const compiled = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 }
-}).outputText;
+function compile(file) {
+    const source = fs.readFileSync(path.join(__dirname, '../../src', file), 'utf8');
+    return ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 }
+    }).outputText;
+}
+const compiled = compile('autoload.ts');
+const formats = {};
+new Function('exports', compile('parsers/formats.ts'))(formats);
 
 describe('embedded control availability', () => {
-    let dom, host, viewer, createViewer, StateManager, autoload;
+    let dom, host, viewer, createViewer, StateManager, autoload, get, getbin;
 
     beforeEach(() => {
         dom = new JSDOM('<!doctype html><div id="viewer" class="viewer_3Dmoljs"></div>');
@@ -29,11 +34,15 @@ describe('embedded control availability', () => {
         });
         dom.window.$3Dmol = { StateManager };
         createViewer = jest.fn(() => viewer);
+        get = jest.fn();
+        getbin = jest.fn();
         const modules = {
             './GLViewer': { createViewer },
             './ProteinSurface4': { SurfaceType: { VDW: 1 } },
             './colors': { CC: { color: value => value === undefined ? 'black' : value } },
+            './parsers/formats': formats,
             './utilities': {
+                get, getbin,
                 specStringToObject: value => value?.startsWith('{') ? JSON.parse(value)
                     : value === 'multimodel:true;frames:true' ? { multimodel: true, frames: true } : {}
             }
@@ -158,5 +167,31 @@ describe('embedded control availability', () => {
         expect(StateManager).not.toHaveBeenCalled();
         expect(viewer.render).toHaveBeenCalled();
         expect(host.textContent).toBe('');
+    });
+
+    test('loads a second URL as binary and preserves its session representations', async () => {
+        const coordinates = '1\nAtom\nC 0 0 0\n';
+        const session = new Uint8Array([0x7d, 0x71, 0x01, 0x28]).buffer;
+        get.mockResolvedValue(coordinates);
+        getbin.mockResolvedValue(session);
+        host.dataset.href = 'ligand.xyz';
+        host.dataset.href2 = 'complex.PSE?download=1';
+        await new Promise(resolve => autoload(undefined, resolve));
+        expect(get.mock.calls).toEqual([['ligand.xyz']]);
+        expect(getbin.mock.calls).toEqual([['complex.PSE?download=1']]);
+        expect(viewer.addModel.mock.calls).toEqual([[coordinates, 'xyz', {}], [session, 'pse', {}]]);
+        expect(viewer.addStyle).not.toHaveBeenCalled();
+        expect(viewer.setStyle).not.toHaveBeenCalled();
+        expect(viewer.render).toHaveBeenCalled();
+    });
+
+    test('an explicit PSE type and style work with an extensionless URL', async () => {
+        Object.assign(host.dataset, { href: 'download?id=42', type: 'pse', style: '{"sphere":{}}' });
+        const session = new ArrayBuffer(16);
+        getbin.mockResolvedValue(session);
+        await new Promise(resolve => autoload(undefined, resolve));
+        expect(getbin).toHaveBeenCalledWith('download?id=42');
+        expect(viewer.addModel).toHaveBeenCalledWith(session, 'pse', {});
+        expect(viewer.setStyle).toHaveBeenCalledWith({}, { sphere: {} });
     });
 });
