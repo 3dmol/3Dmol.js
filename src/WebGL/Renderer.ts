@@ -1956,18 +1956,19 @@ export class Renderer {
       // Avoid rescanning them for every subsequent record, or for an unchanged view.
       if (!geometry.verticesNeedUpdate && !geometry.elementsNeedUpdate &&
           !geometry.colorsNeedUpdate && !geometry.normalsNeedUpdate &&
-          !geometry.alphasNeedUpdate) {
+          !geometry.alphasNeedUpdate && !geometry.colorsOnlyNeedUpdate) {
         geometry.buffersNeedUpdate = false;
         return;
       }
 
-      // Animation fast path: when only positions (syncAtomPositions, syncSphereRadii) and/or
-      // per-vertex alpha (syncAtomOpacities) moved, respecify just those buffers rather than
+      // Animation fast path: when only positions (syncAtomPositions, syncSphereRadii), per-vertex
+      // alpha (syncAtomOpacities) and/or per-vertex color (syncAtomColors) moved, respecify just those buffers rather than
       // reallocating every array in the group. Colors or elements going dirty (or a group whose
       // buffers don't exist yet) falls back to the full upload -- which is also what happens on
       // the first build, since initGeometryBuffers marks colors dirty alongside vertices.
       var partialUpload =
-        (geometry.verticesNeedUpdate || geometry.normalsNeedUpdate || geometry.alphasNeedUpdate) &&
+        (geometry.verticesNeedUpdate || geometry.normalsNeedUpdate || geometry.alphasNeedUpdate ||
+          geometry.colorsOnlyNeedUpdate) &&
         !geometry.elementsNeedUpdate &&
         !geometry.colorsNeedUpdate;
 
@@ -1980,6 +1981,8 @@ export class Renderer {
             wrote = this.setPositionBuffersOnly(geometryGroup, geometry.verticesNeedUpdate, geometry.normalsNeedUpdate);
           if (wrote && geometry.alphasNeedUpdate)
             wrote = this.setAlphaBufferOnly(geometryGroup);
+          if (wrote && geometry.colorsOnlyNeedUpdate)
+            wrote = this.setColorBufferOnly(geometryGroup);
           if (!wrote) {
             this.setBuffers(geometryGroup, this._gl.STATIC_DRAW);
           }
@@ -1988,7 +1991,8 @@ export class Renderer {
           geometry.elementsNeedUpdate ||
           geometry.colorsNeedUpdate ||
           geometry.normalsNeedUpdate ||
-          geometry.alphasNeedUpdate
+          geometry.alphasNeedUpdate ||
+          geometry.colorsOnlyNeedUpdate
         ) {
           this.setBuffers(geometryGroup, this._gl.STATIC_DRAW);
         }
@@ -1998,6 +2002,7 @@ export class Renderer {
       geometry.elementsNeedUpdate = false;
       geometry.normalsNeedUpdate = false;
       geometry.alphasNeedUpdate = false;
+      geometry.colorsOnlyNeedUpdate = false;
       geometry.colorsNeedUpdate = false;
 
       geometry.buffersNeedUpdate = false;
@@ -2151,6 +2156,16 @@ export class Renderer {
     if (geometryGroup.__webglAlphaBuffer === undefined || geometryGroup.__webglAlphaBuffer === null) return false;
     this._gl.bindBuffer(this._gl.ARRAY_BUFFER, geometryGroup.__webglAlphaBuffer);
     this._gl.bufferSubData(this._gl.ARRAY_BUFFER, 0, geometryGroup.alphaArray);
+    return true;
+  }
+
+  // Color-only update (GLModel.syncAtomColors): respecify the per-vertex color buffer and
+  // nothing else. The same length guarantee: a color change never adds or removes vertices.
+  private setColorBufferOnly(geometryGroup): boolean {
+    if (!geometryGroup.colorArray) return false;
+    if (geometryGroup.__webglColorBuffer === undefined || geometryGroup.__webglColorBuffer === null) return false;
+    this._gl.bindBuffer(this._gl.ARRAY_BUFFER, geometryGroup.__webglColorBuffer);
+    this._gl.bufferSubData(this._gl.ARRAY_BUFFER, 0, geometryGroup.colorArray);
     return true;
   }
 
