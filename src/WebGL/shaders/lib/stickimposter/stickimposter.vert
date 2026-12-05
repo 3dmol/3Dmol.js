@@ -11,8 +11,10 @@ attribute vec3 position;
 attribute vec3 normal;
 attribute vec3 color;
 attribute float radius;
+attribute float alpha;   // per-vertex alpha (the stick twin); without an alpha buffer, the generic 1.0
 
 varying vec3 vColor;
+varying float vAlpha;
 varying vec3 vLight;
 varying vec3 cposition;
 varying vec3 p1;
@@ -22,6 +24,7 @@ varying float r;
 void main() {
 
     vColor = color; vColor.z = abs(vColor.z); //z indicates which vertex and so would vary
+    vAlpha = alpha;
     r = abs(radius);
     vec4 to = modelViewMatrix*vec4(normal, 1.0); //normal is other point of cylinder
     vec4 pt = modelViewMatrix*vec4(position, 1.0);

@@ -25,10 +25,15 @@ varying vec3 cposition;
 varying vec3 p1;
 varying vec3 p2;
 varying float r;
+varying float vAlpha;
 
 void main() {
 
     vColor = outlineColor;
+    vAlpha = 1.0;
+    //a stick's cut ends (negative red at p1, green at p2) are flat in its outline
+    if(color.x < 0.0) vColor.x = -max(vColor.x, 0.0001);
+    if(color.y < 0.0) vColor.y = -max(vColor.y, 0.0001);
     float rad = radius+sign(radius)*outlineWidth;
     r = abs(rad);
 
