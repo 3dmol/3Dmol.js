@@ -2030,6 +2030,9 @@ export class Renderer {
     const nQuads = (geometryGroup.vertices / 4) | 0;
     if (nQuads < 2 || !geometryGroup.vertexArray) return;
     const va = geometryGroup.vertexArray;
+    // a stick quad holds one end in its vertices and the other in its normals: its key is the
+    // middle of the two, so a half-stick sorts the same whichever end it was written from
+    const na = object.material?.shaderID === "stickimposter" ? geometryGroup.normalArray : null;
     const fa = geometryGroup.faceArray;
     const m = object._modelViewMatrix.elements;
     if (!this._sortKeys || this._sortKeys.length < nQuads) {
@@ -2039,7 +2042,9 @@ export class Renderer {
     order.length = nQuads;
     for (let q = 0; q < nQuads; q++) {
       const o = q * 12; // the quad's first vertex IS the atom center (all four are)
-      keys[q] = m[2] * va[o] + m[6] * va[o + 1] + m[10] * va[o + 2] + m[14];
+      let x = va[o], y = va[o + 1], z = va[o + 2];
+      if (na) { x = (x + na[o]) / 2; y = (y + na[o + 1]) / 2; z = (z + na[o + 2]) / 2; }
+      keys[q] = m[2] * x + m[6] * y + m[10] * z + m[14];
       order[q] = q;
     }
     // The camera looks down -z in view space: most negative z = farthest = drawn first.
