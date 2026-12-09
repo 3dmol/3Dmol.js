@@ -28,6 +28,13 @@ import { disposeMaterials } from "./disposeObjectResources";
 var _offscreen_singleton = null;
 var _gl_singleton = null;
 
+// NEARLY SOLID ATOMS DRAW FIRST (issue #166, see unrollBufferMaterial): on the per-atom alpha
+// path, a sphere or stick imposter at or above this opacity is drawn before the translucent
+// pass, writing depth, so it hides what lies behind it. The cost: what lies behind such an atom
+// loses the up-to-10% it would have shown through.
+const ALPHA_DEPTH_CUT = 0.9;
+const ALPHA_PRIMED_SHADERS = new Set(["sphereimposter", "stickimposter"]);
+
 
 export class Renderer {
   row: any;
@@ -596,6 +603,7 @@ export class Renderer {
     // same granularity limit the renderer's per-object sort already has.)
     if (
       material.transparent &&
+      !material.alphaCut &&   // the nearly solid atoms write depth: no order needed
       object.geometry &&
       object.geometry.alpha &&
       geometryGroup.faceArray &&
@@ -1837,6 +1845,8 @@ export class Renderer {
 
       // opacity, diffuse, emissive, etc
       m_uniforms.opacity.value = material.opacity;
+      if (m_uniforms.alphaCut) m_uniforms.alphaCut.value = material.alphaCut || 0;
+      if (m_uniforms.alphaMax) m_uniforms.alphaMax.value = material.alphaMax ?? 2.0;
 
       // Load any other material specific uniform variables to gl shaders
       this.loadMaterialUniforms(p_uniforms, m_uniforms);
@@ -2105,6 +2115,22 @@ export class Renderer {
         let blankMaterial = material.clone();
         blankMaterial.opacity = 0.0;
         globject.transparentDepth = blankMaterial;
+      } else if (!material.wireframe && ALPHA_PRIMED_SHADERS.has(material.shaderID)) {
+        // NEARLY SOLID ATOMS DRAW FIRST (issue #166): the quad sort orders one geometry group,
+        // and nothing orders one mesh against another. With no depth written, a mesh drawn
+        // later painted over whatever was drawn before it: a nearly solid atom came out on top
+        // of a fainter atom in front of it that belonged to an earlier mesh (another model, or
+        // the half-sticks against the spheres). So the atoms at ALPHA_DEPTH_CUT or more are
+        // drawn here instead, in the pass that runs over every mesh before anything
+        // translucent, with colour and depth; the translucent pass then skips them (alphaMax)
+        // and blends the fainter atoms over them, depth-tested. The imposter shaders make the
+        // split per fragment, by the atom's alpha.
+        let nearSolid: any = material.clone();
+        nearSolid.depthWrite = true;
+        nearSolid.alphaCut = ALPHA_DEPTH_CUT;
+        nearSolid.alphaMax = 2.0;
+        material.alphaMax = ALPHA_DEPTH_CUT;
+        globject.transparentDepth = nearSolid;
       }
     } else {
       globject.opaque = material;

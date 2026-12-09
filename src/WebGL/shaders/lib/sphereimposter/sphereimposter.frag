@@ -1,6 +1,11 @@
 
 uniform mat4 viewMatrix;
 uniform float opacity;
+// Nearly solid atoms draw first (issue #166, see Renderer.unrollBufferMaterial): the pass that
+// draws them drops every fragment whose per-vertex alpha is under alphaCut, and the translucent
+// pass after it drops those at alphaMax or more. The defaults (0 and 2) drop nothing.
+uniform float alphaCut;
+uniform float alphaMax;
 uniform mat4 projectionMatrix;
 
 uniform vec3 fogColor;
@@ -26,6 +31,8 @@ void main() {
     float lensqr = dot(mapping,mapping);
     float rsqr = rval*rval;
     if(lensqr > rsqr)
+       discard;
+    if(vAlpha < alphaCut || vAlpha >= alphaMax)
        discard;
     float z = sqrt(rsqr-lensqr);
     vec3 cameraPos = center+ vec3(mapping.x,mapping.y,z);

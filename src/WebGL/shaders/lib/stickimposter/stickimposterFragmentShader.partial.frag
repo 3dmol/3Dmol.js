@@ -1,4 +1,6 @@
 uniform float opacity;
+uniform float alphaCut;   // nearly solid atoms draw first (see the sphere imposter); 0 drops nothing
+uniform float alphaMax;   // ... and the translucent pass skips them; 2 drops nothing
 uniform mat4 projectionMatrix;
 
 uniform vec3 fogColor;
@@ -23,6 +25,7 @@ uniform highp sampler2D shading;
 //also useful: http://stackoverflow.com/questions/9595300/cylinder-impostor-in-glsl
 //with a bit more care (caps) this could be a general cylinder imposter (see also outline)
 void main() {
+    if(vAlpha < alphaCut || vAlpha >= alphaMax) discard;
     vec3 color = abs(vColor);
     vec3 pos = cposition;
     vec3 p = pos; //ray point
