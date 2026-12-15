@@ -178,6 +178,18 @@ export class GLModel {
     // This includes unsupported meshes, offset bonds and length-dependent dash layouts.
     // syncAtomPositions() refuses to run when this is false rather than leaving stale geometry.
     private _coordMapComplete = true;
+    // Picking-shape counterpart of _coordMap: every intersection shape point written during
+    // createMolObj (sphere center, cylinder c1/c2, line endpoint) is a1 + (a2 - a1) * t against
+    // this.atoms. Replayed in syncAtomPositions() so clickable/hoverable models keep the fast path.
+    private _pickMap: Array<{
+        shape: Sphere | Cylinder | Vector3; which: number;
+        a1: number; a2: number; t: number;
+    }> | null = null;
+    private _pickMapComplete = true;
+    // Built per-atom intersectionShape objects indexed by atom index, so multi-frame
+    // setFrame(n, {fast: true}) can attach updated shapes to the new frame's atoms and refuse
+    // when an atom gained clickable/hoverable after the last build.
+    private _pickShapes: Array<any | null> | null = null;
     // Set by drawBondSticks around each drawCyl call so the (static) imposter writer can see
     // which two atoms the cylinder it is about to emit belongs to, and, when the bond touches a
     // translucent stick atom, the stick twin and the two atoms' opacities (see _transStickGeo).
@@ -289,8 +301,12 @@ export class GLModel {
         [0, -delta, 0], [0, 0, delta], [0, 0, -delta]];
 
         var clickable = atom.clickable || atom.hoverable;
-        if (clickable && atom.intersectionShape === undefined)
-            atom.intersectionShape = { sphere: [], cylinder: [], line: [] };
+        if (clickable) {
+            if (atom.intersectionShape === undefined)
+                atom.intersectionShape = { sphere: [], cylinder: [], line: [] };
+            // Cross picking lines are fixed offsets from the atom center, not lerp(a1, a2, t).
+            this._pickMapComplete = false;
+        }
 
         var c = getColorFromStyle(atom, style);
 
@@ -488,12 +504,16 @@ export class GLModel {
                         atom.intersectionShape = { sphere: [], cylinder: [], line: [], triangle: [] };
                     atom.intersectionShape.line.push(p1);
                     atom.intersectionShape.line.push(mp);
+                    this.recordPickPoint(p1, GLModel.PICK_LINE, atom, atom2, 0);
+                    this.recordPickPoint(mp, GLModel.PICK_LINE, atom, atom2, 0.5);
                 }
                 if (atom2needsi) {
                     if (atom2.intersectionShape === undefined)
                         atom2.intersectionShape = { sphere: [], cylinder: [], line: [], triangle: [] };
                     atom2.intersectionShape.line.push(mp);
                     atom2.intersectionShape.line.push(p2);
+                    if (!atomneedsi) this.recordPickPoint(mp, GLModel.PICK_LINE, atom, atom2, 0.5);
+                    this.recordPickPoint(p2, GLModel.PICK_LINE, atom, atom2, 1);
                 }
             }
             var c1 = getColorFromStyle(atom, atom.style.line);
@@ -632,7 +652,9 @@ export class GLModel {
         var radius = this.getRadiusFromStyle(atom, style);
 
         if ((atom.clickable === true || atom.hoverable) && (atom.intersectionShape !== undefined)) {
-            atom.intersectionShape.sphere.push(new Sphere(atom as XYZ, radius));
+            const sphere = new Sphere(atom as XYZ, radius);
+            atom.intersectionShape.sphere.push(sphere);
+            this.recordPickPoint(sphere, GLModel.PICK_SPHERE, atom, atom, 0);
         }
 
         GLDraw.drawSphere(geo, atom, radius, C);
@@ -650,7 +672,9 @@ export class GLModel {
         var radius = this.getRadiusFromStyle(atom, style);
 
         if ((atom.clickable === true || atom.hoverable) && (atom.intersectionShape !== undefined)) {
-            atom.intersectionShape.sphere.push(new Sphere(atom as XYZ, radius));
+            const sphere = new Sphere(atom as XYZ, radius);
+            atom.intersectionShape.sphere.push(sphere);
+            this.recordPickPoint(sphere, GLModel.PICK_SPHERE, atom, atom, 0);
         }
     };
 
@@ -683,7 +707,9 @@ export class GLModel {
         radiusArray[startv] = radius;
 
         if ((atom.clickable === true || atom.hoverable) && (atom.intersectionShape !== undefined)) {
-            atom.intersectionShape.sphere.push(new Sphere(atom as XYZ, radius));
+            const sphere = new Sphere(atom as XYZ, radius);
+            atom.intersectionShape.sphere.push(sphere);
+            this.recordPickPoint(sphere, GLModel.PICK_SPHERE, atom, atom, 0);
         }
 
         geoGroup.vertices += 1;
@@ -692,6 +718,10 @@ export class GLModel {
 
     private static ARR_VERTEX = 0;
     private static ARR_NORMAL = 1;
+    private static PICK_SPHERE = 0;
+    private static PICK_CYL_C1 = 1;
+    private static PICK_CYL_C2 = 2;
+    private static PICK_LINE = 3;
 
     // Solve p = a1 + (a2 - a1) * t, returning null when p does not actually lie on that segment.
     // The rejection is the point: multi-bond side offsets emit parallel cylinders beside the
@@ -748,6 +778,14 @@ export class GLModel {
         const startv = floatOffset / 3;
         this.recordSpan(geometry, geoGroup, GLModel.ARR_VERTEX, startv, 1, a1, a2, tA);
         this.recordSpan(geometry, geoGroup, GLModel.ARR_VERTEX, startv + 1, 1, a1, a2, tB);
+    }
+
+    private recordPickPoint(shape: Sphere | Cylinder | Vector3, which: number,
+                            a1: AtomSpec, a2: AtomSpec, t: number) {
+        if (!this._pickMap || !this._coordIndex) return;
+        const i1 = this._coordIndex.get(a1), i2 = this._coordIndex.get(a2);
+        if (i1 === undefined || i2 === undefined) { this._pickMapComplete = false; return; }
+        this._pickMap.push({ shape, which, a1: i1, a2: i2, t });
     }
 
     // Returns where this atom's 4 vertices landed so callers can record a coordinate-update
@@ -840,7 +878,9 @@ export class GLModel {
         }
 
         if ((atom.clickable === true || atom.hoverable) && (atom.intersectionShape !== undefined)) {
-            atom.intersectionShape.sphere.push(new Sphere(atom as XYZ, radius));
+            const sphere = new Sphere(atom as XYZ, radius);
+            atom.intersectionShape.sphere.push(sphere);
+            this.recordPickPoint(sphere, GLModel.PICK_SPHERE, atom, atom, 0);
         }
 
         var placed = this.drawSphereImposter(geo, atom as XYZ, radius, C, alpha);
@@ -948,6 +988,7 @@ export class GLModel {
     private calculateDashes(from: XYZ, to: XYZ, radius: number, dashLength: number, gapLength: number, colors?: Color[]) {
         // Changing bond length changes the dash count and spacing, not just their positions.
         this._coordMapComplete = false;
+        this._pickMapComplete = false;
         const dx = to.x - from.x;
         const dy = to.y - from.y;
         const dz = to.z - from.z;
@@ -1527,12 +1568,18 @@ export class GLModel {
                             var sphere1 = new Sphere(p1, bondR);
                             atom.intersectionShape.cylinder.push(cylinder1);
                             atom.intersectionShape.sphere.push(sphere1);
+                            this.recordPickPoint(cylinder1, GLModel.PICK_CYL_C1, atom, atom2, 0);
+                            this.recordPickPoint(cylinder1, GLModel.PICK_CYL_C2, atom, atom2, 0.5);
+                            this.recordPickPoint(sphere1, GLModel.PICK_SPHERE, atom, atom, 0);
                         }
                         if (atom2needsi) {
                             var cylinder2 = new Cylinder(p2, mp, bondR);
                             var sphere2 = new Sphere(p2, bondR);
                             atom2.intersectionShape.cylinder.push(cylinder2);
                             atom2.intersectionShape.sphere.push(sphere2);
+                            this.recordPickPoint(cylinder2, GLModel.PICK_CYL_C1, atom, atom2, 1);
+                            this.recordPickPoint(cylinder2, GLModel.PICK_CYL_C2, atom, atom2, 0.5);
+                            this.recordPickPoint(sphere2, GLModel.PICK_SPHERE, atom2, atom2, 0);
                         }
                     }
 
@@ -1627,6 +1674,8 @@ export class GLModel {
                         atom2needsi = atom2.clickable || atom2.hoverable;
 
                         if (atomneedsi || atom2needsi) {
+                            // Offset double-bond cylinders cannot be expressed as lerp(a1, a2, t).
+                            this._pickMapComplete = false;
                             if (!mp) mp = new Vector3().addVectors(p1a, p2a)
                                 .multiplyScalar(0.5);
                             if (!mp2) mp2 = new Vector3().addVectors(p1b, p2b)
@@ -1689,6 +1738,8 @@ export class GLModel {
                         atom2needsi = atom2.clickable || atom2.hoverable;
 
                         if (atomneedsi || atom2needsi) {
+                            // Offset triple-bond cylinders cannot be expressed as lerp(a1, a2, t).
+                            this._pickMapComplete = false;
                             if (!mp) mp = new Vector3().addVectors(p1a, p2a)
                                 .multiplyScalar(0.5);
                             if (!mp2) mp2 = new Vector3().addVectors(p1b, p2b)
@@ -1801,6 +1852,9 @@ export class GLModel {
         this._transStickGeo = null;
         this._coordMap = [];
         this._coordMapComplete = true;
+        this._pickMap = [];
+        this._pickMapComplete = true;
+        this._pickShapes = new Array(atoms.length).fill(null);
         this._sphereRadiusMap = [];
         this._sphereAlphaMap = [];
         this._stickAlphaMap = [];
@@ -1810,6 +1864,11 @@ export class GLModel {
 
         // Picking shapes are stored on atoms, so clear stale frame geometry before rebuilding.
         this.resetIntersectionShapes(atoms);
+        for (let ai = 0; ai < atoms.length; ai++) {
+            if (atoms[ai] && (atoms[ai].clickable || atoms[ai].hoverable)) {
+                this._pickShapes[ai] = atoms[ai].intersectionShape;
+            }
+        }
 
         var ret = new Object3D();
         var cartoonAtoms = [];
@@ -1924,6 +1983,10 @@ export class GLModel {
                     (!options.supportsImposters && ((style.sphere && !style.sphere.hidden) ||
                         (style.stick && !style.stick.hidden)))) {
                     this._coordMapComplete = false;
+                }
+                if ((atom.clickable || atom.hoverable) &&
+                    ((style.cross && !style.cross.hidden) || (style.cartoon && !style.cartoon.hidden))) {
+                    this._pickMapComplete = false;
                 }
 
                 if ((atom.clickable || atom.hoverable) && atom.intersectionShape === undefined)
@@ -3565,9 +3628,10 @@ export class GLModel {
      * are left alone and the renderer respecifies just the affected buffers.
      *
      * Covers sphere imposters, solid single-bond stick imposters (including their joint caps
-     * and color-split half-bonds) and single-bond lines. Cartoon, cross, aromatic rings, dashed
-     * or offset bonds, instanced and tessellated geometry require regeneration. Models with
-     * clickable, hoverable or context-menu atoms also require regeneration to refresh picking.
+     * and color-split half-bonds), single-bond lines and their picking shapes (atom spheres,
+     * click spheres, single-bond cylinders/end spheres and bond line points). Cartoon, cross,
+     * aromatic rings, dashed or offset bonds, instanced and tessellated geometry require
+     * regeneration, as do models whose interactive atoms lack complete picking recipes.
      * Viewer-managed surfaces are not updated by this method. Requires
      * that the model has already been rendered once, since there is otherwise no geometry to
      * update.
@@ -3585,11 +3649,22 @@ export class GLModel {
         // against; a different length means indices would land on the wrong atoms.
         var atoms = this.atoms;
         if (atoms.length !== this._coordAtomCount) return false;
-        // Picking uses separate spheres/cylinders/lines, which these recipes do not update.
-        // Check the current frame as well as the built geometry, before touching any buffers.
+        // Interactive atoms need complete picking recipes built for them; refuse before touching
+        // any buffers if any atom is missing or picking cannot be updated in place.
+        var hasInteractive = false;
         for (let i = 0; i < atoms.length; i++) {
             const atom = atoms[i];
-            if (!atom || atom.clickable || atom.hoverable || atom.contextMenuEnabled) return false;
+            if (!atom) return false;
+            if (atom.clickable || atom.hoverable || atom.contextMenuEnabled) {
+                hasInteractive = true;
+                if ((atom.clickable || atom.hoverable) && (!this._pickShapes || !this._pickShapes[i])) {
+                    return false;
+                }
+            }
+        }
+        var pickMap = this._pickMap;
+        if (hasInteractive && (!this._pickMapComplete || pickMap === null || pickMap.length === 0)) {
+            return false;
         }
 
         var scale = opts && opts.scale;
@@ -3629,11 +3704,46 @@ export class GLModel {
             if (list.indexOf(rec.geometry) < 0) list.push(rec.geometry);
         }
 
+        if (dirtyV.length === 0 && dirtyN.length === 0) return false;
+
         // Only position data is dirty. Leaving elements and colors clean is what lets the
         // renderer take its bufferSubData path instead of reallocating every array in the group.
         for (var d = 0; d < dirtyV.length; d++) dirtyV[d].verticesNeedUpdate = true;
         for (var e = 0; e < dirtyN.length; e++) dirtyN[e].normalsNeedUpdate = true;
-        return dirtyV.length > 0 || dirtyN.length > 0;
+
+        if (hasInteractive && pickMap) {
+            for (var p = 0, np = pickMap.length; p < np; p++) {
+                var prec = pickMap[p];
+                var pa1 = atoms[prec.a1], pa2 = atoms[prec.a2], pt = prec.t;
+                if (scale && (scale(pa1) < bondThreshold || scale(pa2) < bondThreshold)) pt = 0;
+
+                var px = pa1.x + (pa2.x - pa1.x) * pt;
+                var py = pa1.y + (pa2.y - pa1.y) * pt;
+                var pz = pa1.z + (pa2.z - pa1.z) * pt;
+
+                if (prec.which === GLModel.PICK_SPHERE) {
+                    (prec.shape as Sphere).center.set(px, py, pz);
+                } else if (prec.which === GLModel.PICK_CYL_C1) {
+                    (prec.shape as Cylinder).c1.set(px, py, pz);
+                } else if (prec.which === GLModel.PICK_CYL_C2) {
+                    var cyl = prec.shape as Cylinder;
+                    cyl.c2.set(px, py, pz);
+                    cyl.direction.subVectors(cyl.c2, cyl.c1).normalize();
+                } else {
+                    (prec.shape as Vector3).set(px, py, pz);
+                }
+            }
+            if (this._pickShapes) {
+                for (var s = 0; s < atoms.length; s++) {
+                    if (this._pickShapes[s] && (atoms[s].clickable || atoms[s].hoverable) &&
+                        atoms[s].intersectionShape !== this._pickShapes[s]) {
+                        atoms[s].intersectionShape = this._pickShapes[s];
+                    }
+                }
+            }
+        }
+
+        return true;
     };
 
     /** @deprecated Renamed to syncAtomPositions() once it grew beyond spheres. */
