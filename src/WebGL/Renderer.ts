@@ -798,6 +798,8 @@ export class Renderer {
 
 
     // bind vertexarray buffer and texture
+    // Attributes left on by mesh draws may point at freed buffers.
+    this.disableAttributes();
     this._gl.bindBuffer(this._gl.ARRAY_BUFFER, this._screenQuadVBO);
     this._gl.enableVertexAttribArray(this._aovertexattribpos);
     this._gl.vertexAttribPointer(this._aovertexattribpos, 2, this._gl.FLOAT, false, 0, 0);
@@ -825,6 +827,7 @@ export class Renderer {
     this.setDepthWrite(-1);
 
 
+    this.disableAttributes();
     this._gl.bindBuffer(this._gl.ARRAY_BUFFER, this._screenQuadVBO);
     this._gl.enableVertexAttribArray(this._blurvertexattribpos);
     this._gl.vertexAttribPointer(this._blurvertexattribpos, 2, this._gl.FLOAT, false, 0, 0);
@@ -1188,6 +1191,7 @@ export class Renderer {
     this.setDepthWrite(-1);
 
     // bind vertexarray buffer and texture
+    this.disableAttributes();
     this._gl.bindBuffer(this._gl.ARRAY_BUFFER, this._screenQuadVBO);
     this._gl.enableVertexAttribArray(this._vertexattribpos);
     this._gl.vertexAttribPointer(this._vertexattribpos, 2, this._gl.FLOAT, false, 0, 0);
