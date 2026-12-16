@@ -179,9 +179,25 @@ export class GLModel {
     // This includes unsupported meshes, offset bonds and length-dependent dash layouts.
     // syncAtomPositions() refuses to run when this is false rather than leaving stale geometry.
     private _coordMapComplete = true;
+    // Picking-shape counterpart of _coordMap: every intersection shape point written during
+    // createMolObj (sphere center, cylinder c1/c2, line endpoint) is a1 + (a2 - a1) * t against
+    // this.atoms. Replayed in syncAtomPositions() so clickable/hoverable models keep the fast path.
+    private _pickMap: Array<{
+        shape: Sphere | Cylinder | Vector3; which: number;
+        a1: number; a2: number; t: number;
+    }> | null = null;
+    private _pickMapComplete = true;
+    // Built per-atom intersectionShape objects indexed by atom index, so multi-frame
+    // setFrame(n, {fast: true}) can attach updated shapes to the new frame's atoms and refuse
+    // when an atom gained clickable/hoverable after the last build.
+    private _pickShapes: Array<any | null> | null = null;
     // Set by drawBondSticks around each drawCyl call so the (static) imposter writer can see
-    // which two atoms the cylinder it is about to emit belongs to.
-    private static _bondCtx: { model: any; geometry: Geometry; a1: AtomSpec; a2: AtomSpec; } | null = null;
+    // which two atoms the cylinder it is about to emit belongs to, and, when the bond touches a
+    // translucent stick atom, the stick twin and the two atoms' opacities (see _transStickGeo).
+    private static _bondCtx: {
+        model: any; geometry: Geometry; a1: AtomSpec; a2: AtomSpec;
+        twin: Geometry | null; alpha1: number; alpha2: number;
+    } | null = null;
 
     // Sphere imposters only. A sphere imposter's RADIUS is not a uniform or a separate buffer --
     // it is the billboard quad's own extent, written into the normal array as the four corner
@@ -204,6 +220,26 @@ export class GLModel {
     // shares one opacity, so syncAtomOpacities() has per-vertex alpha to rewrite. Off by
     // default, which keeps uniform-opacity models on the legacy whole-material path.
     private _opacityAnimated = false;
+
+    // Per-atom stick opacity, imposter path: the stick twin, the sticks' counterpart of
+    // _transSphereGeo. Bonds touching a translucent stick atom are split at the midpoint, and
+    // each half whose atom is translucent is routed into this SEPARATE geometry, carrying that
+    // atom's opacity on its four vertices; the atom's joint cap goes to the twin's own
+    // sphereGeometry. Halves belonging to opaque atoms stay in the opaque stick mesh, exactly as
+    // opaque spheres stay out of the sphere twin.
+    //
+    // Non-null ONLY while createMolObj runs on the imposter path AND the stick-styled atoms
+    // disagree about opacity, or setOpacityAnimated() opted in. Left null, the routing cannot
+    // fire and sticks render exactly as they always have.
+    private _transStickGeo: Geometry | null = null;
+    // The stick twin's half-sticks and joint caps, four vertices each, with the atom whose
+    // opacity and color they carry, so syncAtomOpacities() and syncAtomColors() rewrite sticks
+    // alongside spheres. `stick` marks a stick imposter, whose blue channel is sign-coded per
+    // vertex (see drawStickImposter); a joint cap is a sphere imposter. The renderer's
+    // back-to-front sort permutes only faces, so startv stays valid, as for _sphereAlphaMap.
+    private _stickAlphaMap: Array<{
+        geometry: Geometry; geoGroup: any; startv: number; atom: number; stick: boolean;
+    }> | null = null;
 
     constructor(mid, options?, viewer?) {
 
@@ -266,8 +302,12 @@ export class GLModel {
         [0, -delta, 0], [0, 0, delta], [0, 0, -delta]];
 
         var clickable = atom.clickable || atom.hoverable;
-        if (clickable && atom.intersectionShape === undefined)
-            atom.intersectionShape = { sphere: [], cylinder: [], line: [] };
+        if (clickable) {
+            if (atom.intersectionShape === undefined)
+                atom.intersectionShape = { sphere: [], cylinder: [], line: [] };
+            // Cross picking lines are fixed offsets from the atom center, not lerp(a1, a2, t).
+            this._pickMapComplete = false;
+        }
 
         var c = getColorFromStyle(atom, style);
 
@@ -465,12 +505,16 @@ export class GLModel {
                         atom.intersectionShape = { sphere: [], cylinder: [], line: [], triangle: [] };
                     atom.intersectionShape.line.push(p1);
                     atom.intersectionShape.line.push(mp);
+                    this.recordPickPoint(p1, GLModel.PICK_LINE, atom, atom2, 0);
+                    this.recordPickPoint(mp, GLModel.PICK_LINE, atom, atom2, 0.5);
                 }
                 if (atom2needsi) {
                     if (atom2.intersectionShape === undefined)
                         atom2.intersectionShape = { sphere: [], cylinder: [], line: [], triangle: [] };
                     atom2.intersectionShape.line.push(mp);
                     atom2.intersectionShape.line.push(p2);
+                    if (!atomneedsi) this.recordPickPoint(mp, GLModel.PICK_LINE, atom, atom2, 0.5);
+                    this.recordPickPoint(p2, GLModel.PICK_LINE, atom, atom2, 1);
                 }
             }
             var c1 = getColorFromStyle(atom, atom.style.line);
@@ -609,7 +653,9 @@ export class GLModel {
         var radius = this.getRadiusFromStyle(atom, style);
 
         if ((atom.clickable === true || atom.hoverable) && (atom.intersectionShape !== undefined)) {
-            atom.intersectionShape.sphere.push(new Sphere(atom as XYZ, radius));
+            const sphere = new Sphere(atom as XYZ, radius);
+            atom.intersectionShape.sphere.push(sphere);
+            this.recordPickPoint(sphere, GLModel.PICK_SPHERE, atom, atom, 0);
         }
 
         GLDraw.drawSphere(geo, atom, radius, C);
@@ -627,7 +673,9 @@ export class GLModel {
         var radius = this.getRadiusFromStyle(atom, style);
 
         if ((atom.clickable === true || atom.hoverable) && (atom.intersectionShape !== undefined)) {
-            atom.intersectionShape.sphere.push(new Sphere(atom as XYZ, radius));
+            const sphere = new Sphere(atom as XYZ, radius);
+            atom.intersectionShape.sphere.push(sphere);
+            this.recordPickPoint(sphere, GLModel.PICK_SPHERE, atom, atom, 0);
         }
     };
 
@@ -660,7 +708,9 @@ export class GLModel {
         radiusArray[startv] = radius;
 
         if ((atom.clickable === true || atom.hoverable) && (atom.intersectionShape !== undefined)) {
-            atom.intersectionShape.sphere.push(new Sphere(atom as XYZ, radius));
+            const sphere = new Sphere(atom as XYZ, radius);
+            atom.intersectionShape.sphere.push(sphere);
+            this.recordPickPoint(sphere, GLModel.PICK_SPHERE, atom, atom, 0);
         }
 
         geoGroup.vertices += 1;
@@ -669,6 +719,10 @@ export class GLModel {
 
     private static ARR_VERTEX = 0;
     private static ARR_NORMAL = 1;
+    private static PICK_SPHERE = 0;
+    private static PICK_CYL_C1 = 1;
+    private static PICK_CYL_C2 = 2;
+    private static PICK_LINE = 3;
 
     // Solve p = a1 + (a2 - a1) * t, returning null when p does not actually lie on that segment.
     // The rejection is the point: multi-bond side offsets emit parallel cylinders beside the
@@ -682,6 +736,30 @@ export class GLModel {
         const ex = a1.x + dx * t - p.x, ey = a1.y + dy * t - p.y, ez = a1.z + dz * t - p.z;
         if (ex * ex + ey * ey + ez * ez > 1e-6) return null;   // off the axis -> not replayable
         return t;
+    }
+
+    // Where the point (x, y, z) falls along a1 -> a2 (0 at a1, 1 at a2), off-axis points
+    // included. Null for coincident atoms.
+    private static alongT(x: number, y: number, z: number, a1: AtomSpec, a2: AtomSpec): number | null {
+        const dx = a2.x - a1.x, dy = a2.y - a1.y, dz = a2.z - a1.z;
+        const len2 = dx * dx + dy * dy + dz * dz;
+        if (len2 < 1e-12) return null;
+        return ((x - a1.x) * dx + (y - a1.y) * dy + (z - a1.z) * dz) / len2;
+    }
+
+    // Where the midpoint of from -> to falls along a1 -> a2: which atom's half a stick piece
+    // belongs to, even for the side cylinders of a double or triple bond (which solveT rightly
+    // refuses to replay).
+    private static midT(from: XYZ, to: XYZ, a1: AtomSpec, a2: AtomSpec): number | null {
+        return GLModel.alongT((from.x + to.x) / 2, (from.y + to.y) / 2, (from.z + to.z) / 2, a1, a2);
+    }
+
+    // A stick-twin piece (a half-stick, or a joint cap) and the atom it belongs to, for
+    // syncAtomOpacities() and syncAtomColors(); see _stickAlphaMap.
+    private recordStickAlpha(geometry: Geometry, geoGroup: any, startv: number, atom: AtomSpec, stick: boolean) {
+        if (!this._stickAlphaMap || !this._coordIndex) return;
+        const ai = this._coordIndex.get(atom);
+        if (ai !== undefined) this._stickAlphaMap.push({ geometry, geoGroup, startv, atom: ai, stick });
     }
 
     private recordSpan(geometry: Geometry, geoGroup: any, arr: number, start: number,
@@ -701,6 +779,14 @@ export class GLModel {
         const startv = floatOffset / 3;
         this.recordSpan(geometry, geoGroup, GLModel.ARR_VERTEX, startv, 1, a1, a2, tA);
         this.recordSpan(geometry, geoGroup, GLModel.ARR_VERTEX, startv + 1, 1, a1, a2, tB);
+    }
+
+    private recordPickPoint(shape: Sphere | Cylinder | Vector3, which: number,
+                            a1: AtomSpec, a2: AtomSpec, t: number) {
+        if (!this._pickMap || !this._coordIndex) return;
+        const i1 = this._coordIndex.get(a1), i2 = this._coordIndex.get(a2);
+        if (i1 === undefined || i2 === undefined) { this._pickMapComplete = false; return; }
+        this._pickMap.push({ shape, which, a1: i1, a2: i2, t });
     }
 
     // Returns where this atom's 4 vertices landed so callers can record a coordinate-update
@@ -793,7 +879,9 @@ export class GLModel {
         }
 
         if ((atom.clickable === true || atom.hoverable) && (atom.intersectionShape !== undefined)) {
-            atom.intersectionShape.sphere.push(new Sphere(atom as XYZ, radius));
+            const sphere = new Sphere(atom as XYZ, radius);
+            atom.intersectionShape.sphere.push(sphere);
+            this.recordPickPoint(sphere, GLModel.PICK_SPHERE, atom, atom, 0);
         }
 
         var placed = this.drawSphereImposter(geo, atom as XYZ, radius, C, alpha);
@@ -901,6 +989,7 @@ export class GLModel {
     private calculateDashes(from: XYZ, to: XYZ, radius: number, dashLength: number, gapLength: number, colors?: Color[]) {
         // Changing bond length changes the dash count and spacing, not just their positions.
         this._coordMapComplete = false;
+        this._pickMapComplete = false;
         const dx = to.x - from.x;
         const dy = to.y - from.y;
         const dz = to.z - from.z;
@@ -1201,6 +1290,24 @@ export class GLModel {
     }
 
     static drawStickImposter(geo: Geometry, from: XYZ, to: XYZ, radius: number, color: Color, fromCap: CAP = 0, toCap: CAP = 0) {
+        // Per-atom stick opacity: a piece of a bond that touches a translucent stick atom belongs
+        // to the atom whose half its midpoint lies in. A translucent atom's piece goes to the
+        // stick twin, carrying that atom's opacity; an opaque atom's piece stays in this mesh.
+        const ctx = GLModel._bondCtx;
+        const ofBond = ctx !== null && ctx.geometry === geo;
+        let owner: AtomSpec | null = null, alpha = 1.0;
+        if (ofBond && ctx.twin) {
+            const t = GLModel.midT(from, to, ctx.a1, ctx.a2);
+            // a piece centred on the bond midpoint (the middle dash of an odd count) goes with
+            // a1, the atom calculateDashes colors it by
+            const first = t === null || t < 0.5 + 1e-6;
+            alpha = first ? ctx.alpha1 : ctx.alpha2;
+            if (alpha < 1.0) {
+                owner = first ? ctx.a1 : ctx.a2;
+                geo = ctx.twin;
+            }
+        }
+
         //we need the four corners - two have from coord, two have to coord, the normal
         //is the opposing point, from which we can get the normal and length
         //also need the radius
@@ -1223,7 +1330,26 @@ export class GLModel {
             return n;
         };
 
-        /* for sticks, always draw caps, but we could in theory set caps in color */
+        // Sticks always draw rounded caps, with one exception, set in color. THE CUT END
+        // (per-atom stick opacity): a bond the stick twin splits takes no cap at its midpoint,
+        // where its other half begins. A translucent half is open there: both halves lie on one
+        // cylinder, so a ray meets exactly one of them, where a rounded end would show through
+        // the other half as a bead. An opaque half ends flat, the face a half-opaque rod shows
+        // through its faded half. At the atoms every stick keeps its rounded end, as always, and
+        // legacy sticks are never cut. The flag is the sign of red (the `from` end) or green
+        // (the `to` end); the stick shader cuts a flagged end, open where the piece is
+        // translucent and flat where it is opaque. The midpoint is read off the emitted points,
+        // as the coordinate fast path below does: the side cylinders of a double or triple bond
+        // are offset perpendicular to the bond, so their inner ends still fall at exactly 0.5
+        // along it, and dashes, which are centred on the midpoint, never end there.
+        if (ofBond && ctx.twin) {
+            const atMid = (p: XYZ) => {
+                const t = GLModel.alongT(p.x, p.y, p.z, ctx.a1, ctx.a2);
+                return t !== null && Math.abs(t - 0.5) < 1e-6;
+            };
+            if (atMid(from)) r = negateColor(r);
+            if (atMid(to)) g = negateColor(g);
+        }
 
         //4 vertices, distinguish between p1 and p2 with neg blue
         var pos = start;
@@ -1247,6 +1373,12 @@ export class GLModel {
 
         geoGroup.vertices += 4;
 
+        if (owner) {
+            const alphaArray = geoGroup.alphaArray;
+            for (let k = 0; k < 4; k++) alphaArray[startv + k] = alpha;
+            ctx.model.recordStickAlpha(geo, geoGroup, startv, owner, true);
+        }
+
         radiusArray[startv] = -radius;
         radiusArray[startv + 1] = radius;
         radiusArray[startv + 2] = -radius;
@@ -1268,8 +1400,8 @@ export class GLModel {
         // so both are position data and both have to move when the atoms do. Solving t from the
         // emitted points (rather than threading it down) also handles color-split half-bonds.
         // Dashed and offset bonds separately disable replay: their layout is not fixed.
-        const ctx = GLModel._bondCtx;
-        if (ctx && ctx.geometry === geo) {
+        // `geo` is the resolved target here, so a piece routed to the stick twin moves there.
+        if (ofBond) {
             ctx.model.recordSpan(geo, geoGroup, GLModel.ARR_VERTEX, startv, 4,
                 ctx.a1, ctx.a2, GLModel.solveT(from, ctx.a1, ctx.a2));
             ctx.model.recordSpan(geo, geoGroup, GLModel.ARR_NORMAL, startv, 4,
@@ -1388,9 +1520,18 @@ export class GLModel {
                 const p1 = new Vector3(atom.x, atom.y, atom.z);
                 const p2 = new Vector3(atom2.x, atom2.y, atom2.z);
 
+                // Per-atom stick opacity: a bond touching a translucent stick atom is always drawn
+                // as two halves, so drawStickImposter can route each by its own atom, and either
+                // half can fade on its own later (syncAtomOpacities), even from equal starting
+                // values. Distinct color objects are what make the cylinder writers split a bond.
+                const alpha1 = (style.opacity !== undefined) ? parseFloat(style.opacity as any) : 1.0;
+                const alpha2 = (style2.stick.opacity !== undefined) ? parseFloat(style2.stick.opacity as any) : 1.0;
+                const twin = (this._transStickGeo && (alpha1 < 1.0 || alpha2 < 1.0)) ? this._transStickGeo : null;
+                if (twin && C1 === C2) C2 = C2.clone();
+
                 // Tell the imposter writer which atoms the cylinders it is about to emit belong
                 // to. Cleared at the end of this bond so nothing else can pick up a stale pair.
-                GLModel._bondCtx = { model: this, geometry: geo, a1: atom, a2: atom2 };
+                GLModel._bondCtx = { model: this, geometry: geo, a1: atom, a2: atom2, twin, alpha1, alpha2 };
 
                 // Determine colors and dash geometry for solid/dashed portions
                 // Priority: per-bond dashedBondConfig > per-bond color1/color2 > global dashedBondConfig > atom color
@@ -1398,7 +1539,8 @@ export class GLModel {
                 const perBondDashed = bstyle?.dashedBondConfig?.dashedColor ? CC.color(bstyle.dashedBondConfig.dashedColor) as Color : null;
                 const hasPerBondColor = bstyle && (typeof bstyle.color1 !== "undefined" || typeof bstyle.color2 !== "undefined");
                 const solid1 = perBondSolid || (hasPerBondColor ? C1 : (solidColor || C1));
-                const solid2 = perBondSolid || (hasPerBondColor ? C2 : (solidColor || C2));
+                let solid2 = perBondSolid || (hasPerBondColor ? C2 : (solidColor || C2));
+                if (twin && solid2 === solid1) solid2 = solid2.clone();   // a shared solid color is split too
                 const dashed1 = perBondDashed || (hasPerBondColor ? C1 : (dashedColor || C1));
                 const dashed2 = perBondDashed || (hasPerBondColor ? C2 : (dashedColor || C2));
                 const perBondDashLength = bstyle?.dashedBondConfig?.dashLength || bondDashLength;
@@ -1427,12 +1569,18 @@ export class GLModel {
                             var sphere1 = new Sphere(p1, bondR);
                             atom.intersectionShape.cylinder.push(cylinder1);
                             atom.intersectionShape.sphere.push(sphere1);
+                            this.recordPickPoint(cylinder1, GLModel.PICK_CYL_C1, atom, atom2, 0);
+                            this.recordPickPoint(cylinder1, GLModel.PICK_CYL_C2, atom, atom2, 0.5);
+                            this.recordPickPoint(sphere1, GLModel.PICK_SPHERE, atom, atom, 0);
                         }
                         if (atom2needsi) {
                             var cylinder2 = new Cylinder(p2, mp, bondR);
                             var sphere2 = new Sphere(p2, bondR);
                             atom2.intersectionShape.cylinder.push(cylinder2);
                             atom2.intersectionShape.sphere.push(sphere2);
+                            this.recordPickPoint(cylinder2, GLModel.PICK_CYL_C1, atom, atom2, 1);
+                            this.recordPickPoint(cylinder2, GLModel.PICK_CYL_C2, atom, atom2, 0.5);
+                            this.recordPickPoint(sphere2, GLModel.PICK_SPHERE, atom2, atom2, 0);
                         }
                     }
 
@@ -1527,6 +1675,8 @@ export class GLModel {
                         atom2needsi = atom2.clickable || atom2.hoverable;
 
                         if (atomneedsi || atom2needsi) {
+                            // Offset double-bond cylinders cannot be expressed as lerp(a1, a2, t).
+                            this._pickMapComplete = false;
                             if (!mp) mp = new Vector3().addVectors(p1a, p2a)
                                 .multiplyScalar(0.5);
                             if (!mp2) mp2 = new Vector3().addVectors(p1b, p2b)
@@ -1589,6 +1739,8 @@ export class GLModel {
                         atom2needsi = atom2.clickable || atom2.hoverable;
 
                         if (atomneedsi || atom2needsi) {
+                            // Offset triple-bond cylinders cannot be expressed as lerp(a1, a2, t).
+                            this._pickMapComplete = false;
                             if (!mp) mp = new Vector3().addVectors(p1a, p2a)
                                 .multiplyScalar(0.5);
                             if (!mp2) mp2 = new Vector3().addVectors(p1b, p2b)
@@ -1655,11 +1807,16 @@ export class GLModel {
             //do not use bond style as this can be variable, particularly
             //with jmol export of double/triple bonds
             if (geo.imposter) {
-                const cap = this.drawSphereImposter(geo.sphereGeometry, atom as XYZ, bondR, atomColor);
+                // Per-atom stick opacity: a translucent atom's cap goes to the stick twin's caps,
+                // carrying its opacity, like its half-sticks.
+                const capAlpha = (style.opacity !== undefined) ? parseFloat(style.opacity as any) : 1.0;
+                const capGeo = (capAlpha < 1.0 && this._transStickGeo) ? this._transStickGeo.sphereGeometry : geo.sphereGeometry;
+                const cap = this.drawSphereImposter(capGeo, atom as XYZ, bondR, atomColor, capAlpha);
                 // Joint caps sit on the atom centre, same degenerate span as a plain sphere.
                 // Without this they would stay put while the cylinders moved, leaving gaps at
                 // every bond junction during an animation.
-                this.recordSpan(geo.sphereGeometry, cap.geoGroup, GLModel.ARR_VERTEX, cap.startv, 4, atom, atom, 0);
+                this.recordSpan(capGeo, cap.geoGroup, GLModel.ARR_VERTEX, cap.startv, 4, atom, atom, 0);
+                if (capGeo.alpha) this.recordStickAlpha(capGeo, cap.geoGroup, cap.startv, atom, false);
             }
             else {
                 GLDraw.drawSphere(geo, atom, bondR, atomColor);
@@ -1693,16 +1850,26 @@ export class GLModel {
         this._drawnAromaticRings = new Set();
         this._ringCache = new Map();
         this._transSphereGeo = null;
+        this._transStickGeo = null;
         this._coordMap = [];
         this._coordMapComplete = true;
+        this._pickMap = [];
+        this._pickMapComplete = true;
+        this._pickShapes = new Array(atoms.length).fill(null);
         this._sphereRadiusMap = [];
         this._sphereAlphaMap = [];
+        this._stickAlphaMap = [];
         this._coordIndex = new Map();
         for (let ai = 0; ai < atoms.length; ai++) this._coordIndex.set(atoms[ai], ai);
         this._coordAtomCount = atoms.length;
 
         // Picking shapes are stored on atoms, so clear stale frame geometry before rebuilding.
         this.resetIntersectionShapes(atoms);
+        for (let ai = 0; ai < atoms.length; ai++) {
+            if (atoms[ai] && (atoms[ai].clickable || atoms[ai].hoverable)) {
+                this._pickShapes[ai] = atoms[ai].intersectionShape;
+            }
+        }
 
         var ret = new Object3D();
         var cartoonAtoms = [];
@@ -1737,6 +1904,19 @@ export class GLModel {
         // translucent sphere starts at the same value.
         const perAtomAlpha = sphereOpacityVaries ||
             (this._opacityAnimated && seenSphereOpacity !== null && seenSphereOpacity < 1.0);
+        // The same decision for sticks, i.e. whether the stick twin is built (see _transStickGeo):
+        // stick opacities disagree, or the caller opted in.
+        var stickOpacityVaries = false;
+        let seenStickOpacity: number | null = null;
+        for (let a = 0, na = atoms.length; a < na; a++) {
+            const kstyle = atoms[a]?.style?.stick;
+            if (!kstyle || kstyle.hidden) continue;
+            const o = (kstyle.opacity !== undefined) ? parseFloat(kstyle.opacity as any) : 1.0;
+            if (seenStickOpacity === null) seenStickOpacity = o;
+            else if (o !== seenStickOpacity) { stickOpacityVaries = true; break; }
+        }
+        const perAtomStickAlpha = stickOpacityVaries ||
+            (this._opacityAnimated && seenStickOpacity !== null && seenStickOpacity < 1.0);
 
         if (options.supportsImposters) {
             // Each sphere, translucent sphere or joint-cap geometry emits at most one quad per atom.
@@ -1764,6 +1944,15 @@ export class GLModel {
             stickGeometry.sphereGeometry = new Geometry(true, false, false, false, sphereVertexCapacity); //for caps
             stickGeometry.sphereGeometry.imposter = true;
             stickGeometry.drawnCaps = {};
+            // Per-atom stick opacity: the stick twin and its caps, both carrying per-vertex alpha.
+            // Built ONLY when stick opacities disagree (or setOpacityAnimated() opted in), so
+            // uniform-opacity sticks keep their legacy path.
+            if (perAtomStickAlpha) {
+                this._transStickGeo = new Geometry(true, true, false, true);
+                this._transStickGeo.imposter = true;
+                this._transStickGeo.sphereGeometry = new Geometry(true, false, false, true, sphereVertexCapacity);
+                this._transStickGeo.sphereGeometry.imposter = true;
+            }
         }
         else if (options.supportsAIA) {
             torusGeometry = new Geometry(true);
@@ -1796,6 +1985,10 @@ export class GLModel {
                         (style.stick && !style.stick.hidden)))) {
                     this._coordMapComplete = false;
                 }
+                if ((atom.clickable || atom.hoverable) &&
+                    ((style.cross && !style.cross.hidden) || (style.cartoon && !style.cartoon.hidden))) {
+                    this._pickMapComplete = false;
+                }
 
                 if ((atom.clickable || atom.hoverable) && atom.intersectionShape === undefined)
                     atom.intersectionShape = { sphere: [], cylinder: [], line: [], triangle: [] };
@@ -1820,9 +2013,10 @@ export class GLModel {
                         if (testOpacities[j] != undefined && opacities[j] != testOpacities[j]) {
                             // Disagreeing SPHERE opacities are no longer an ambiguity (issue
                             // #166) -- those atoms render per-vertex out of _transSphereGeo, so
-                            // the warning would fire on correct usage. The clamp still stands:
-                            // it is what leaves the remaining opaque subset opaque.
-                            if (!(j === 'sphere' && sphereOpacityVaries))
+                            // the warning would fire on correct usage. Nor are disagreeing STICK
+                            // opacities, which render out of _transStickGeo. The clamp still
+                            // stands: it is what leaves the remaining opaque subset opaque.
+                            if (!(j === 'sphere' && sphereOpacityVaries) && !(j === 'stick' && stickOpacityVaries))
                                 console.log("Warning: " + j + " opacity is ambiguous");
                             opacities[j] = 1;
                         }
@@ -1900,6 +2094,42 @@ export class GLModel {
             ret.add(sphere);
         }
 
+        // The stick twin (per-atom stick opacity): translucent half-sticks, then their joint caps,
+        // each in its own mesh, added BEFORE the translucent spheres. The transparent pass draws
+        // a model's meshes in the order they were added, and nothing sorts a stick against a
+        // sphere: drawn first, a bond is blended under its see-through atoms and reads as lying
+        // inside them rather than drawn over them. The vertices carry the opacity, so
+        // material.opacity stays 1.
+        //
+        // Like the sphere twin, they write no depth and are sorted back to front, so a stick
+        // shows through the stick in front of it. A bond's two halves never overlap (the cut
+        // end, see drawStickImposter). At an atom the rounded ends of its sticks do, and blend
+        // into a joint a little denser than the sticks, at the atom's own opacity.
+        var stickTwin = this._transStickGeo;
+        this._transStickGeo = null;
+        if (stickTwin && stickTwin.vertices > 0) {
+            stickTwin.initTypedArrays();
+            var stickMaterialTrans: any = new StickImposterMaterial({
+                ambient: 0x000000,
+                vertexColors: true,
+                reflectivity: 0
+            });
+            stickMaterialTrans.transparent = true;
+            stickMaterialTrans.depthWrite = false;
+            ret.add(new Mesh(stickTwin, stickMaterialTrans));
+        }
+        if (stickTwin && stickTwin.sphereGeometry.vertices > 0) {
+            stickTwin.sphereGeometry.initTypedArrays();
+            var capMaterialTrans: any = new SphereImposterMaterial({
+                ambient: 0x000000,
+                vertexColors: true,
+                reflectivity: 0
+            });
+            capMaterialTrans.transparent = true;
+            capMaterialTrans.depthWrite = false;
+            ret.add(new Mesh(stickTwin.sphereGeometry, capMaterialTrans));
+        }
+
         // Translucent sphere imposters (per-atom opacity, issue #166): their own mesh, so
         // ghosts blend over the opaque atoms behind them instead of depth-suppressing them.
         // The vertices carry the opacity values; material.opacity stays 1 -- setting it
@@ -1963,6 +2193,15 @@ export class GLModel {
                 var stickspheres = new Mesh(balls, ballMaterial);
                 ret.add(stickspheres);
             }
+        }
+        else if (stickTwin && stickGeometry.sphereGeometry.vertices > 0) {
+            // Every half-stick went to the stick twin, but opaque atoms can still have joint caps.
+            stickGeometry.sphereGeometry.initTypedArrays();
+            ret.add(new Mesh(stickGeometry.sphereGeometry, new SphereImposterMaterial({
+                ambient: 0x000000,
+                vertexColors: true,
+                reflectivity: 0
+            })));
         }
 
         if (torusGeometry.vertices > 0) {
@@ -3390,9 +3629,10 @@ export class GLModel {
      * are left alone and the renderer respecifies just the affected buffers.
      *
      * Covers sphere imposters, solid single-bond stick imposters (including their joint caps
-     * and color-split half-bonds) and single-bond lines. Cartoon, cross, aromatic rings, dashed
-     * or offset bonds, instanced and tessellated geometry require regeneration. Models with
-     * clickable, hoverable or context-menu atoms also require regeneration to refresh picking.
+     * and color-split half-bonds), single-bond lines and their picking shapes (atom spheres,
+     * click spheres, single-bond cylinders/end spheres and bond line points). Cartoon, cross,
+     * aromatic rings, dashed or offset bonds, instanced and tessellated geometry require
+     * regeneration, as do models whose interactive atoms lack complete picking recipes.
      * Viewer-managed surfaces are not updated by this method. Requires
      * that the model has already been rendered once, since there is otherwise no geometry to
      * update.
@@ -3410,11 +3650,22 @@ export class GLModel {
         // against; a different length means indices would land on the wrong atoms.
         var atoms = this.atoms;
         if (atoms.length !== this._coordAtomCount) return false;
-        // Picking uses separate spheres/cylinders/lines, which these recipes do not update.
-        // Check the current frame as well as the built geometry, before touching any buffers.
+        // Interactive atoms need complete picking recipes built for them; refuse before touching
+        // any buffers if any atom is missing or picking cannot be updated in place.
+        var hasInteractive = false;
         for (let i = 0; i < atoms.length; i++) {
             const atom = atoms[i];
-            if (!atom || atom.clickable || atom.hoverable || atom.contextMenuEnabled) return false;
+            if (!atom) return false;
+            if (atom.clickable || atom.hoverable || atom.contextMenuEnabled) {
+                hasInteractive = true;
+                if ((atom.clickable || atom.hoverable) && (!this._pickShapes || !this._pickShapes[i])) {
+                    return false;
+                }
+            }
+        }
+        var pickMap = this._pickMap;
+        if (hasInteractive && (!this._pickMapComplete || pickMap === null || pickMap.length === 0)) {
+            return false;
         }
 
         var scale = opts && opts.scale;
@@ -3454,11 +3705,46 @@ export class GLModel {
             if (list.indexOf(rec.geometry) < 0) list.push(rec.geometry);
         }
 
+        if (dirtyV.length === 0 && dirtyN.length === 0) return false;
+
         // Only position data is dirty. Leaving elements and colors clean is what lets the
         // renderer take its bufferSubData path instead of reallocating every array in the group.
         for (var d = 0; d < dirtyV.length; d++) dirtyV[d].verticesNeedUpdate = true;
         for (var e = 0; e < dirtyN.length; e++) dirtyN[e].normalsNeedUpdate = true;
-        return dirtyV.length > 0 || dirtyN.length > 0;
+
+        if (hasInteractive && pickMap) {
+            for (var p = 0, np = pickMap.length; p < np; p++) {
+                var prec = pickMap[p];
+                var pa1 = atoms[prec.a1], pa2 = atoms[prec.a2], pt = prec.t;
+                if (scale && (scale(pa1) < bondThreshold || scale(pa2) < bondThreshold)) pt = 0;
+
+                var px = pa1.x + (pa2.x - pa1.x) * pt;
+                var py = pa1.y + (pa2.y - pa1.y) * pt;
+                var pz = pa1.z + (pa2.z - pa1.z) * pt;
+
+                if (prec.which === GLModel.PICK_SPHERE) {
+                    (prec.shape as Sphere).center.set(px, py, pz);
+                } else if (prec.which === GLModel.PICK_CYL_C1) {
+                    (prec.shape as Cylinder).c1.set(px, py, pz);
+                } else if (prec.which === GLModel.PICK_CYL_C2) {
+                    var cyl = prec.shape as Cylinder;
+                    cyl.c2.set(px, py, pz);
+                    cyl.direction.subVectors(cyl.c2, cyl.c1).normalize();
+                } else {
+                    (prec.shape as Vector3).set(px, py, pz);
+                }
+            }
+            if (this._pickShapes) {
+                for (var s = 0; s < atoms.length; s++) {
+                    if (this._pickShapes[s] && (atoms[s].clickable || atoms[s].hoverable) &&
+                        atoms[s].intersectionShape !== this._pickShapes[s]) {
+                        atoms[s].intersectionShape = this._pickShapes[s];
+                    }
+                }
+            }
+        }
+
+        return true;
     };
 
     /** @deprecated Renamed to syncAtomPositions() once it grew beyond spheres. */
@@ -3505,12 +3791,13 @@ export class GLModel {
         return dirty.length > 0;
     };
 
-    /** Keep translucent sphere imposters on the per-vertex alpha path even when they all share
-     * one opacity, so their opacity can later be changed in place with syncAtomOpacities().
+    /** Keep translucent sphere and stick imposters on the per-vertex alpha path even when they
+     * all share one opacity, so their opacity can later be changed in place with
+     * syncAtomOpacities().
      *
-     * Without this, a model whose spheres all have the same opacity renders through a single
-     * translucent material (the long-standing behaviour), which has no per-atom channel to
-     * update. Atoms styled fully opaque (opacity 1) still go to the opaque mesh and cannot be
+     * Without this, a model whose spheres (or sticks) all have the same opacity renders through
+     * a single translucent material (the long-standing behaviour), which has no per-atom channel
+     * to update. Atoms styled fully opaque (opacity 1) still go to the opaque mesh and cannot be
      * faded in place, so give atoms that will fade a starting opacity below 1 (e.g. 0.99).
      * Applies to this model only. Off by default. Changing the setting draws nothing itself: it
      * marks the model's geometry for a rebuild, which happens on the next viewer.render().
@@ -3525,32 +3812,36 @@ export class GLModel {
         }
     };
 
-    /** Change sphere-imposter opacities in place, without rebuilding geometry.
+    /** Change sphere- and stick-imposter opacities in place, without rebuilding geometry.
      *
-     * `opacity` is called once per translucent sphere-imposter atom and returns its new opacity,
-     * clamped to [0, 1]. Only the per-vertex alpha buffer is rewritten and re-uploaded, so this
-     * is cheap enough to call every animation frame. Like syncSphereRadii() the change is
-     * transient: it does not touch atom styles, and a rebuild restores the styled opacities.
+     * `opacity` is called for each translucent sphere imposter, half-stick and joint cap with
+     * the atom it belongs to, and returns that atom's new opacity, clamped to [0, 1]. Only the
+     * per-vertex alpha buffer is rewritten and re-uploaded, so this is cheap enough to call
+     * every animation frame. Like syncSphereRadii() the change is transient: it does not touch
+     * atom styles, and a rebuild restores the styled opacities.
      *
      * Only atoms that were built translucent are covered: they live in the per-atom opacity
-     * mesh (issue #166). That mesh exists when sphere opacities disagree, or for any translucent
-     * value after setOpacityAnimated(). Requires a prior render.
+     * meshes (issue #166). The sphere mesh exists when sphere opacities disagree, the stick mesh
+     * when stick opacities do, and both for any translucent value after setOpacityAnimated().
+     * Each half of a bond belongs to its own atom. Requires a prior render.
      *
      * This call only writes the new values into the model's existing buffers; nothing is drawn
      * until the next viewer.render(), which uploads the alpha buffer alone and redraws.
      *
      * @return true if opacities were written, false if there is nothing to update (no prior
-     *         render, a changed atom list, or no translucent sphere imposters in this model).
+     *         render, a changed atom list, or no translucent sphere or stick imposters in this
+     *         model).
      */
     public syncAtomOpacities(opacity: (atom: AtomSpec) => number): boolean {
-        var map = this._sphereAlphaMap;
-        if (this.molObj === null || map === null || map.length === 0) return false;
+        var spheres = this._sphereAlphaMap || [], sticks = this._stickAlphaMap || [];
+        var ns = spheres.length, n = ns + sticks.length;
+        if (this.molObj === null || n === 0) return false;
         var atoms = this.atoms;
         if (atoms.length !== this._coordAtomCount) return false;
 
         var dirty = [];
-        for (var i = 0, n = map.length; i < n; i++) {
-            var rec = map[i];
+        for (var i = 0; i < n; i++) {
+            var rec = (i < ns) ? spheres[i] : sticks[i - ns];   // spheres, then the stick twin
             var alphaArray = rec.geoGroup.alphaArray;
             if (!alphaArray) continue;
 
@@ -3566,40 +3857,48 @@ export class GLModel {
         return dirty.length > 0;
     };
 
-    /** Change sphere-imposter colors in place, without rebuilding geometry.
+    /** Change sphere- and stick-imposter colors in place, without rebuilding geometry.
      *
-     * The sibling of syncAtomOpacities(): `color` is called once per translucent sphere-imposter
-     * atom and returns its new color as a 0xRRGGBB number, or null/undefined to leave that atom
-     * as it is. Like opacity, the change is transient: atom styles are untouched, and a rebuild
-     * restores the styled colors.
+     * The sibling of syncAtomOpacities(): `color` is called for the same pieces, with the atom
+     * each belongs to, and returns that atom's new color as a 0xRRGGBB number, or
+     * null/undefined to leave it as it is. Like opacity, the change is transient: atom styles
+     * are untouched, and a rebuild restores the styled colors.
      *
-     * It covers the same atoms as syncAtomOpacities(): those in the per-atom opacity mesh
-     * (issue #166), which exists when sphere opacities disagree, or for any translucent value
-     * after setOpacityAnimated(). Requires a prior render. Nothing is drawn until the next
+     * It covers the same atoms as syncAtomOpacities(): those in the per-atom opacity meshes
+     * (issue #166), which exist when sphere or stick opacities disagree, or for any translucent
+     * value after setOpacityAnimated(). Requires a prior render. Nothing is drawn until the next
      * viewer.render(), which uploads the color buffer alone and redraws.
      *
      * @return true if colors were written, false if there is nothing to update (no prior
-     *         render, a changed atom list, no translucent sphere imposters in this model, or
-     *         every atom left as it is).
+     *         render, a changed atom list, no translucent sphere or stick imposters in this
+     *         model, or every atom left as it is).
      */
     public syncAtomColors(color: (atom: AtomSpec) => number | null | undefined): boolean {
-        var map = this._sphereAlphaMap;
-        if (this.molObj === null || map === null || map.length === 0) return false;
+        var spheres = this._sphereAlphaMap || [], sticks = this._stickAlphaMap || [];
+        var ns = spheres.length, n = ns + sticks.length;
+        if (this.molObj === null || n === 0) return false;
         var atoms = this.atoms;
         if (atoms.length !== this._coordAtomCount) return false;
 
         var dirty = [];
-        for (var i = 0, n = map.length; i < n; i++) {
-            var rec = map[i];
+        for (var i = 0; i < n; i++) {
+            var rec = (i < ns) ? spheres[i] : sticks[i - ns];   // spheres, then the stick twin
             var colorArray = rec.geoGroup.colorArray;
             if (!colorArray) continue;
 
             var c = color(atoms[rec.atom]);
             if (c === null || c === undefined) continue;
             var r = ((c >> 16) & 255) / 255, g = ((c >> 8) & 255) / 255, b = (c & 255) / 255;
+            // A stick imposter's color is sign-coded, negative and never zero: red and green
+            // where an end is cut, blue at vertices 2 and 3, the cylinder's far end (see
+            // drawStickImposter). The signs stay; only the magnitudes change.
+            var isStick = i >= ns && sticks[i - ns].stick;
+            var neg = function (x) { return x === 0 ? -0.0001 : -x; };
             for (var v = 0; v < 4; v++) {           // the imposter's four corners, stride 3
                 var o = (rec.startv + v) * 3;
-                colorArray[o] = r; colorArray[o + 1] = g; colorArray[o + 2] = b;
+                colorArray[o] = (isStick && colorArray[o] < 0) ? neg(r) : r;
+                colorArray[o + 1] = (isStick && colorArray[o + 1] < 0) ? neg(g) : g;
+                colorArray[o + 2] = (isStick && v >= 2) ? neg(b) : b;
             }
 
             if (dirty.indexOf(rec.geometry) < 0) dirty.push(rec.geometry);

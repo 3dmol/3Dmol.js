@@ -145,4 +145,108 @@ describe("coordinate replay safety", () => {
         move(expected.getInternalState().atoms);
         expect(buffers(previous)).toEqual(buffers(draw(expected, options)));
     });
+
+    test("clickable atoms with spheres, sticks and lines move picking shapes in place", () => {
+        const style = { sphere: {}, stick: {}, line: {}, clicksphere: { radius: 2 } };
+        const m = model(bondedAtoms(), style);
+        m.setClickable({}, true, () => {});
+        const previous = draw(m);
+        const atoms = m.getInternalState().atoms;
+        // Move and rotate the bond from +X to +Y so cylinder direction must update too.
+        atoms[0].x = 1; atoms[0].y = 2; atoms[0].z = 3;
+        atoms[1].x = 1; atoms[1].y = 6; atoms[1].z = 3;
+
+        expect(m.syncAtomPositions()).toBe(true);
+        expect(draw(m)).toBe(previous);
+
+        for (const sphere of atoms[0].intersectionShape.sphere) {
+            expect(sphere.center).toMatchObject({ x: 1, y: 2, z: 3 });
+        }
+        for (const sphere of atoms[1].intersectionShape.sphere) {
+            expect(sphere.center).toMatchObject({ x: 1, y: 6, z: 3 });
+        }
+        expect(atoms[0].intersectionShape.sphere).toHaveLength(3); // sphere, clicksphere, stick end
+        expect(atoms[1].intersectionShape.sphere).toHaveLength(3);
+
+        const c0 = atoms[0].intersectionShape.cylinder[0];
+        const c1 = atoms[1].intersectionShape.cylinder[0];
+        expect(c0.c1).toMatchObject({ x: 1, y: 2, z: 3 });
+        expect(c0.c2).toMatchObject({ x: 1, y: 4, z: 3 });
+        expect(c0.direction).toMatchObject({ x: 0, y: 1, z: 0 });
+        expect(c1.c1).toMatchObject({ x: 1, y: 6, z: 3 });
+        expect(c1.c2).toMatchObject({ x: 1, y: 4, z: 3 });
+        expect(c1.direction).toMatchObject({ x: 0, y: -1, z: 0 });
+
+        expect(atoms[0].intersectionShape.line).toMatchObject([
+            { x: 1, y: 2, z: 3 }, { x: 1, y: 4, z: 3 }
+        ]);
+        expect(atoms[1].intersectionShape.line).toMatchObject([
+            { x: 1, y: 4, z: 3 }, { x: 1, y: 6, z: 3 }
+        ]);
+
+        const expected = model(bondedAtoms(), style);
+        expected.setClickable({}, true, () => {});
+        const expectedAtoms = expected.getInternalState().atoms;
+        expectedAtoms[0].x = 1; expectedAtoms[0].y = 2; expectedAtoms[0].z = 3;
+        expectedAtoms[1].x = 1; expectedAtoms[1].y = 6; expectedAtoms[1].z = 3;
+        expect(buffers(previous)).toEqual(buffers(draw(expected)));
+        expect(atoms[0].intersectionShape).toEqual(expectedAtoms[0].intersectionShape);
+        expect(atoms[1].intersectionShape).toEqual(expectedAtoms[1].intersectionShape);
+    });
+
+    test("fast setFrame updates picking shapes for clickable sticks across frames", async () => {
+        const m = model(bondedAtoms(), { stick: {} });
+        m.setClickable({}, true, () => {});
+        m.setCoordinates([
+            [[0, 0, 0], [1.5, 0, 0]],
+            [[2, 3, 4], [2, 7, 4]]
+        ], "array");
+        const previous = draw(m);
+
+        await m.setFrame(1, { fast: true });
+        expect(draw(m)).toBe(previous);
+
+        const atoms = m.getInternalState().atoms;
+        expect(atoms[0].intersectionShape.sphere[0].center).toMatchObject({ x: 2, y: 3, z: 4 });
+        expect(atoms[1].intersectionShape.sphere[0].center).toMatchObject({ x: 2, y: 7, z: 4 });
+        expect(atoms[0].intersectionShape.cylinder[0].c1).toMatchObject({ x: 2, y: 3, z: 4 });
+        expect(atoms[0].intersectionShape.cylinder[0].c2).toMatchObject({ x: 2, y: 5, z: 4 });
+        expect(atoms[0].intersectionShape.cylinder[0].direction).toMatchObject({ x: 0, y: 1, z: 0 });
+        expect(atoms[1].intersectionShape.cylinder[0].c1).toMatchObject({ x: 2, y: 7, z: 4 });
+        expect(atoms[1].intersectionShape.cylinder[0].c2).toMatchObject({ x: 2, y: 5, z: 4 });
+        expect(atoms[1].intersectionShape.cylinder[0].direction).toMatchObject({ x: 0, y: -1, z: 0 });
+    });
+
+    test("syncAtomPositions applies bondThreshold collapse to picking cylinders", () => {
+        const m = model(bondedAtoms(), { stick: {} });
+        m.setClickable({}, true, () => {});
+        draw(m);
+        const atoms = m.getInternalState().atoms;
+        atoms[0].x = 1; atoms[0].y = 2; atoms[0].z = 3;
+        atoms[1].x = 5; atoms[1].y = 2; atoms[1].z = 3;
+
+        expect(m.syncAtomPositions({
+            scale: a => (a.index === 0 ? 0.1 : 1),
+            bondThreshold: 0.5
+        })).toBe(true);
+
+        for (const atom of atoms) {
+            const cyl = atom.intersectionShape.cylinder[0];
+            expect(cyl.c1).toMatchObject({ x: 1, y: 2, z: 3 });
+            expect(cyl.c2).toMatchObject({ x: 1, y: 2, z: 3 });
+            expect(cyl.direction).toMatchObject({ x: 0, y: 0, z: 0 });
+        }
+        expect(atoms[0].intersectionShape.sphere[0].center).toMatchObject({ x: 1, y: 2, z: 3 });
+        expect(atoms[1].intersectionShape.sphere[0].center).toMatchObject({ x: 5, y: 2, z: 3 });
+    });
+
+    test("clickable double bond rendered with offsets still refuses syncAtomPositions", async () => {
+        const m = model(bondedAtoms(1.5, 2), { stick: {} });
+        m.setClickable({}, true, () => {});
+        const previous = draw(m);
+        move(m.getInternalState().atoms);
+        expectRefusal(m, previous);
+        await m.setFrame(0, { fast: true });
+        expect(draw(m)).not.toBe(previous);
+    });
 });

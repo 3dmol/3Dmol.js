@@ -7,6 +7,7 @@ uniform float fogFar;
 
 varying vec3 vLight;
 varying vec3 vColor;
+varying float vAlpha;   // per-vertex alpha (the stick twin); 1.0 everywhere else, the outline included
 varying vec3 cposition;
 varying vec3 p1;
 varying vec3 p2;
@@ -49,13 +50,25 @@ void main() {
     vec3 norm;
     if( dotp1 < 0.0 || dotp2 > 0.0) { //(p-c)^2 + 2(p-c)vt +v^2+t^2 - r^2 = 0
        vec3 cp;
-       if( dotp1 < 0.0) {  
-//        if(vColor.x < 0.0 ) discard; //color sign bit indicates if we should cap or not
+       //color sign bit says how to cap: negative red (at p1) or green (at p2) is a cut end, with no cap
+       bool flatEnd;
+       if( dotp1 < 0.0) {
         cp = p1;
+        flatEnd = vColor.x < 0.0;
        } else {
-//          if(vColor.y < 0.0 ) discard;
           cp = p2;
+          flatEnd = vColor.y < 0.0;
        }
+       if(flatEnd) {
+          if(vAlpha < 1.0) discard; //a translucent piece is cut open; an opaque one ends flat:
+          //the ray against the end's plane, within the radius; facing out of the stick
+          float vn = dot(v,va);
+          if(vn == 0.0) discard;
+          qi = p+v*(dot(cp-p,va)/vn);
+          vec3 off = qi-cp;
+          if(dot(off,off) > r*r) discard;
+          norm = (dotp1 < 0.0) ? -va : va;
+       } else {
        vec3 diff = p-cp;
        A = dot(v,v);
        B = dot(diff,v)*2.0;
@@ -66,8 +79,9 @@ void main() {
        posT = (-B+sqrtDet)/(2.0);
        negT = (-B-sqrtDet)/(2.0);
        float t = min(posT,negT);
-       qi = p+v*t; 
-       norm = normalize(qi-cp); 
+       qi = p+v*t;
+       norm = normalize(qi-cp);
+       }
     } else {
        norm = normalize(qi-(dotp1*va + p1));
     }
