@@ -42,6 +42,7 @@ test.each([['list', listSession], ['packed', packedSession]])(
         expect(atoms.map(a => a.bondOrder)).toEqual([[2], [2], [1], [1]]);
         expect(atoms.map(a => a.color)).toEqual([0xff8000, 0xff0000, 0x000000, 0x0000ff]);
         expect(atoms.every((a, i) => i < 2 ? a.style.stick : a.style.sphere)).toBe(true);
+        expect(atoms[0].style.stick).toMatchObject({aromaticStyle: 'inset', singleBonds: false});
     }
 );
 
@@ -78,6 +79,10 @@ test('reads the legacy binary session included with the browser examples', () =>
     expect(rec.selectedAtoms({})[0]).toMatchObject({chain: 'A', resn: 'GLY', resi: 128, atom: 'N'});
     expect(rec.selectedAtoms({})[13]).toMatchObject({atom: 'CA', ss: 's', style: {cartoon: {}}});
     expect(lig.selectedAtoms({})[0]).toMatchObject({chain: 'A', resn: 'L08', resi: 328, atom: 'C1'});
+    const aromatic = lig.selectedAtoms({}).filter(atom => atom.bondOrder.includes(4));
+    expect(aromatic.length).toBeGreaterThan(0);
+    expect(aromatic.every(atom => atom.style.stick.aromaticStyle === 'inset'
+        && atom.style.stick.singleBonds === false)).toBe(true);
 });
 
 test('reports unsupported graphics by type and honors disabled ancestor groups', () => {

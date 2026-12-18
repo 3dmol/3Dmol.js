@@ -66,7 +66,7 @@ Repeat structure parameters to load multiple models, for example `?pdb=1YCR&url=
 
 Multiframe structures load as trajectories by default. Add `frames=false` after a source to load only its first model instead, for example `?url=motion.xyz&type=xyz&frames=false&style=stick`. As with `type`, this setting applies to the most recent source.
 
-PyMOL sessions open at their saved state. Use `?url=example.pse&frames=true` to load their states as a trajectory.
+PyMOL sessions (`pse`) load molecular objects and atom styles at their saved state. Use `?url=example.pse&frames=true` to load their states as a trajectory. To also restore the saved camera, background, surfaces, and annotations, use {@link GLViewer#addPymolSession}; see the [PyMOL session guide](tutorial-pymol_sessions.html).
 
 Use `frame=N` to choose a zero-based trajectory frame. Any integer is accepted and wraps modulo the number of frames: `frame=-1` selects the last frame and `frame=-2` the second-to-last. For a trajectory with ten frames, `frame=10` selects frame zero and `frame=12` selects frame two.
 
@@ -86,7 +86,7 @@ Arbitrary URLs can also be provided.
 By default, the file format will be inferred from an extension (e.g., `.sdf`) present in the URL. The file format may be
 manually specified using the type parameter, as shown above.
 
-The viewer accepts the formats supported by the core parser, including `cube`, `vasp`, and the `mcif` alias. If a URL has no extension or an unknown extension, the core attempts to recognize the format from the downloaded contents. Use `type` when that detection would be ambiguous.
+The viewer accepts the formats listed in {@link FileFormats}, including `pse`, `cube`, `vasp`, and the `mcif` alias. If a URL has no extension or an unknown extension, the core attempts to recognize the format from the downloaded contents. Use `type` when that detection would be ambiguous; binary PSE data requires a `.pse` extension or an explicit `type=pse`.
 
 Relative structure URLs are resolved against the viewer page, so a self-hosted viewer can load `?url=molecule.sdf&style=stick`. Compressed files such as `molecule.sdf.gz` retain their compression suffix when a format is inferred.
 

@@ -18,7 +18,7 @@ import { adjustVolumeStyle, extend, getColorFromStyle, getElement, getExtent, ge
 import { encodeSceneValue, decodeSceneValue, snapshotGeometry, restoreGeometry } from './SceneState';
 import { isPSEFormat } from './parsers/formats';
 import { PSE } from './parsers/PSE';
-import { pymolCamera } from './parsers/utils/pymolScene';
+import { pymolCamera, pymolDistanceRadius, pymolDistanceSegments } from './parsers/utils/pymolScene';
 
 export const CONTEXTS_PER_VIEWPORT = 16;
 
@@ -4270,12 +4270,30 @@ export class GLViewer {
                     }
                 }
             }
-            for (const {start, end, color, labelColor, digits, dashLength, gapLength, dash, label} of scene.distances) {
+            const importedCamera = pymolCamera(scene.view, this.CAMERA_Z);
+            const depth = importedCamera ? this.CAMERA_Z - importedCamera.view[3]
+                : this.CAMERA_Z - this.rotationGroup.position.z;
+            const fov = importedCamera?.fov ?? this.fov;
+            const viewportHeight = this.HEIGHT / (this.rows || 1);
+            // PyMOL converts pixel widths to model units at the view origin.
+            // A hidden viewer has no pixel scale; use PyMOL's reference scale.
+            const pixelSize = viewportHeight > 0 ? Math.max(1e-6,
+                2 * depth * Math.tan(fov * Math.PI / 360) / viewportHeight) : 0.06;
+            for (const distance of scene.distances) {
+                const {start, end, color, labelColor, digits, dash, label} = distance;
                 const length = Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z);
-                // Keep very long measurements finite in the dashed-line tessellator.
-                if (dash && length > 0) {
-                    shapes.push(this.addLine({start, end, color, dashed: gapLength > 0 && dashLength > 0,
-                        dashLength: Math.max(dashLength, length / 512), gapLength}));
+                const radius = pymolDistanceRadius(distance, pixelSize);
+                if (dash && length > 0 && radius > 0) {
+                    const segments = pymolDistanceSegments(distance);
+                    if (segments.length) {
+                        const shape = this.addShape({color});
+                        shapes.push(shape);
+                        const cap = distance.roundEnds ? 2 : 1;
+                        for (const segment of segments) {
+                            shape.addCylinder({...segment, color, radius, fromCap: cap, toCap: cap});
+                        }
+                        shape.finalize();
+                    }
                 }
                 if (label) {
                     const position = {x: (start.x + end.x) / 2, y: (start.y + end.y) / 2, z: (start.z + end.z) / 2};

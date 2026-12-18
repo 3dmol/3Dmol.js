@@ -18,7 +18,7 @@
 
 Features include:
 
-- Molecular structure and trajectory formats listed in {@link FileFormats}, including PDB, mmCIF, BinaryCIF, SDF, MOL2, and XYZ
+- Molecular structure and trajectory formats listed in {@link FileFormats}, including PDB, mmCIF, BinaryCIF, SDF, MOL2, XYZ, and [PyMOL sessions (PSE)](tutorial-pymol_sessions.html)
 - Volumetric data for isosurfaces and volume rendering (see {@link VolumeData})
 - Parallelized molecular surface computation
 - Sphere, stick, line, cross, cartoon, and surface styles
@@ -39,6 +39,7 @@ Viewers can be embedded in an HTML document using a script and a sized container
 | --- | --- |
 | Create and configure a viewer | {@link createViewer}, {@link ViewerSpec}, {@link GLViewer} |
 | Load molecular data or trajectories | {@link GLViewer#addModel}, {@link GLViewer#addModelsAsFrames}, {@link ParserOptionsSpec}, {@link FileFormats} |
+| Restore a PyMOL session's supported scene features | {@link GLViewer#addPymolSession}, [PyMOL session guide](tutorial-pymol_sessions.html) |
 | Select atoms and set representations | {@link AtomSelectionSpec}, {@link AtomStyleSpec} |
 | Add surfaces, shapes, and labels | {@link SurfaceStyleSpec}, {@link GLShape}, {@link LabelSpec} |
 | Load volumetric data | {@link VolumeData}, {@link IsoSurfaceSpec}, {@link VolumetricRendererSpec} |

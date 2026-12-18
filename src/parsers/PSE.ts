@@ -22,7 +22,7 @@ type Models = AtomSpec[][] & {
 
 // Serialized IDs in PyMOL's layer1/SettingInfo.h and layer1/Rep.h.
 const enum Setting {
-    Background = 6, StickRadius = 21, LineWidth = 44, AllStates = 49,
+    Background = 6, StickRadius = 21, LineWidth = 44, AllStates = 49, Valence = 64,
     NonbondedSize = 65, LabelColor = 66, StaticSingletons = 82,
     SurfaceTransparency = 138, SurfaceColor = 144, MeshColor = 146, SphereScale = 155,
     SphereTransparency = 172, SphereColor = 173, CylindricalHelices = 180, State = 193,
@@ -133,7 +133,8 @@ function applyStyles(atom: AtomSpec, raw: PymolAtom, color: Palette, objectColor
     if (visible(Rep.Sticks)) {
         style.stick = {
             color: resolved(Setting.StickColor), radius: get(Setting.StickRadius) ?? 0.25,
-            opacity: opacity(Setting.StickTransparency)
+            opacity: opacity(Setting.StickTransparency),
+            aromaticStyle: 'inset', singleBonds: get(Setting.Valence) === 0
         };
     }
     if (visible(Rep.Lines)) {
@@ -262,14 +263,22 @@ function appendState(output: AtomSpec[], mol: Molecule, state: number, ctx: Cont
     }
     if (ctx.parseStyle) rawAtoms.forEach((a, i) => {
         const unique = ctx.unique.get(a.unique);
-        applyStyles(output[offset + i], a, ctx.color, mol.header[2], id => unique?.get(id) ?? setting(id), ctx.unsupported);
+        applyStyles(output[offset + i], a, ctx.color, mol.header[2],
+            id => (id === Setting.Valence ? undefined : unique?.get(id)) ?? setting(id), ctx.unsupported);
     });
 }
 
 /** Read molecular data and supported display representations from a PyMOL session.
  * Accepts binary data or a base64-encoded string. Defaults to one merged scene at
  * the saved state. Use multimodel to separate molecules, or frames to load all states.
+ * Use {@link GLViewer#addPymolSession} to also restore the saved view, background,
+ * labels, distances, and molecular surfaces.
  * @category Parsers
+ * @example
+   $3Dmol.getbin('data/example.pse', async function(data) {
+      await viewer.addPymolSession(data);
+      viewer.render();
+  });
  */
 export function PSE(data: ArrayBuffer | Uint8Array | string, options: ParserOptionsSpec = {}): Models {
     const session = decodePSEPickle(typeof data === 'string' ? base64ToArray(data) : data);

@@ -49,6 +49,11 @@ into JavaScript using JSON serialization; use Python dictionaries for selections
 and styles, and Python `True`, `False`, and `None` for their JSON equivalents.
 Python functions cannot be passed as JavaScript callbacks.
 
+PyMOL sessions (`pse`) are supported when the configured 3Dmol.js build includes
+the PSE importer. Pass PSE contents as a base64 string to `addModel(data, "pse")`;
+the [PyMOL session guide](../tutorials/pymol_sessions.md) includes a notebook example
+and explains the molecular and scene-loading APIs.
+
 Most forwarded methods queue a command and return the Python `view` for chaining,
 not the JavaScript result. For example, a forwarded `addModel` call does not return
 a model object, and a forwarded `selectedAtoms` call does not return atoms to

@@ -54,6 +54,62 @@ test('imports the saved PyMOL view, molecular surface, distance and labels along
     expect(view[7]).toBeCloseTo(Math.cos(Math.PI / 12));
 });
 
+// Encode only primitive pickle data to exercise the public session importer.
+function distanceSession(settings = [], objectSettings = []) {
+    function encode(value) {
+        if (value === null) return Buffer.from('N');
+        if (typeof value === 'boolean') return Buffer.from([value ? 0x88 : 0x89]);
+        if (typeof value === 'number') {
+            const bytes = Buffer.alloc(9); bytes[0] = 0x47; bytes.writeDoubleBE(value, 1); return bytes;
+        }
+        if (typeof value === 'string') {
+            const text = Buffer.from(value), header = Buffer.alloc(5);
+            header[0] = 0x58; header.writeUInt32LE(text.length, 1); return Buffer.concat([header, text]);
+        }
+        const array = Array.isArray(value);
+        return Buffer.concat([Buffer.from(array ? '](' : '}('),
+            ...(array ? value : Object.entries(value).flat()).map(encode), Buffer.from(array ? 'e' : 'u')]);
+    }
+    const header = [4, 'distance', 6, (1 << 10) | (1 << 3), [], [], 0, 0, objectSettings];
+    return Buffer.concat([encode({settings, names: [['distance', 0, 1, null, 4,
+        [header, 1, [[2, [0, 0, 0, 2, 0, 0]]]], '']],
+        view: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -50, 0, 0, 0, 40, 100, -20]
+    }), Buffer.from('.')]);
+}
+
+test.each([
+    ['default dynamic width', 400, [], [], 0.0975],
+    ['minimum dynamic width', 40, [], [], 50 * Math.tan(Math.PI / 18) / 40 * 2.5 * 1.3 * 0.75],
+    ['maximum dynamic width', 4000, [], [], 50 * Math.tan(Math.PI / 18) / 4000 * 2.5 * 1.3 * 2.5],
+    ['global pixel width', 400, [[107, 3, 6], [610, 1, 0], [327, 3, 1]], [], 50 * Math.tan(Math.PI / 18) / 400 * 6],
+    ['object pixel width', 400, [[107, 3, 6], [610, 1, 0], [327, 3, 1]], [[107, 3, 3]], 50 * Math.tan(Math.PI / 18) / 400 * 3],
+    ['explicit object radius in Angstroms', 400, [[108, 3, 0.5], [107, 3, 99]], [[108, 3, 0.2]], 0.2]
+])('imports distance cylinders using %s', async (_, height, globals, local, radius) => {
+    const target = viewer();
+    target.setHeight(height);
+    const imported = await target.addPymolSession(distanceSession(globals, local));
+    expect(imported.shapes).toHaveLength(1);
+    expect(imported.labels.map(label => label.text)).toEqual(['2.0']);
+    const shape = imported.shapes[0];
+    expect(shape.wireframe).toBe(false);
+    const cylinders = shape.intersectionShape.cylinder;
+    expect(cylinders).toHaveLength(2);
+    cylinders.forEach(cylinder => expect(cylinder.radius).toBeCloseTo(radius));
+    // The two dashes surround a centered gap, leaving space at both endpoints.
+    expect(cylinders.map(cylinder => [cylinder.c1.x, cylinder.c2.x])).toEqual([[1.225, 1.375], [0.775, 0.625]]);
+    expect(shape.getInternalState().geometry.groups[0].vertices).toBeGreaterThan(0);
+});
+
+test.each([false, true])('imports a solid distance with round ends set to %s', async roundEnds => {
+    const imported = await viewer().addPymolSession(distanceSession([], [[59, 3, 0], [108, 3, 0.12], [280, 1, roundEnds]]));
+    const cylinders = imported.shapes[0].intersectionShape.cylinder;
+    expect(cylinders).toHaveLength(1);
+    expect(cylinders[0]).toMatchObject({c1: {x: 0}, c2: {x: 2}, radius: 0.12});
+    const positions = imported.shapes[0].getInternalState().geometry.groups[0].vertexArray.filter((_, index) => index % 3 === 0);
+    expect(Math.min(...positions)).toBeCloseTo(roundEnds ? -0.12 : 0);
+    expect(Math.max(...positions)).toBeCloseTo(roundEnds ? 2.12 : 2);
+});
+
 test('JSON roundtrip preserves compound/custom shapes, labels, transformed masked volumes and surface geometry', async () => {
     const source = viewer(), target = viewer();
     source.addModel('2\natoms\nC -1 0 0\nO 1 0 0\n', 'xyz');

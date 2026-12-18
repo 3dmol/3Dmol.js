@@ -136,6 +136,8 @@ Use `fetch()` to load PDB data from a URL, then pass the text to the viewer. Che
 
 The loading example is an alternative to the first example: reuse its existing `viewer`, or create a viewer in a separate container. The `/path/to/your/pdb/files/1ycr.pdb` URL is a placeholder for your own file. A call to `addModel` parses data already in memory; it does not fetch a URL.
 
+Other supported formats are listed in {@link FileFormats}, including PyMOL sessions (`pse`). Fetch binary data with `response.arrayBuffer()` or {@link getbin}. For PSE's saved camera, background, surfaces, and annotations, await {@link GLViewer#addPymolSession} as shown in the [PyMOL session guide](tutorial-pymol_sessions.html).
+
 All these methods (and more) are covered in detail in the [API documentation for GLViewer](GLViewer.html).
 
 The interactive examples below include the 1YCR protein, so they also work when this documentation is opened as a local file.

@@ -41,7 +41,7 @@ promise for the UI surface ID. `loadSurface` registers an existing viewer surfac
 ## Load and models
 
 - Start empty: selections and surface creation are disabled; the load form is open.
-- Load PDB/CIF/SDF/XYZ locally; check filename, atom count, fit, and default style.
+- Load PDB/CIF/SDF/XYZ/PSE locally; check filename, atom count, fit, and default style. PSE should retain its saved molecular state and atom styles.
 - Load a second model: the first model and its appearance remain intact.
 - Try an empty file, wrong format, bad PDB ID, and failed URL: show a readable error
   without removing the current scene. A loading operation cannot be submitted twice.
