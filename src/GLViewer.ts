@@ -4326,7 +4326,9 @@ export class GLViewer {
     /**
      * Append the visible molecular objects from the saved PyMOL state as separate
      * models. Restore its view, background, supported atom representations, static
-     * labels, distances and molecular surfaces. Resolves after surfaces are ready.
+     * labels, distances and molecular surfaces. A recognized global transparency_mode
+     * sets the viewer mode (0 or 2 to single, 1 to exact, 3 to weighted).
+     * Missing or unknown modes preserve the current setting. Resolves after surfaces are ready.
      * For coordinates and atom styles alone, use addModel(data, "pse").
      * @param {ArrayBuffer|Uint8Array|string} data - PSE bytes or base64.
      * @returns {Promise} Newly added models, labels, shapes, surface IDs, and a list
@@ -4403,6 +4405,7 @@ export class GLViewer {
             }
             await Promise.all(pending);
             if (!this.isDestroyed()) {
+                if (scene.transparencyMode !== undefined) this.setTransparencyMode(scene.transparencyMode);
                 this.setBackgroundColor(scene.backgroundColor, 1);
                 const camera = pymolCamera(scene.view, this.CAMERA_Z);
                 if (camera) {

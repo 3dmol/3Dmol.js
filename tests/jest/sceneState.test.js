@@ -131,6 +131,28 @@ function distanceSession(settings = [], objectSettings = []) {
 }
 
 test.each([
+    [0, 'single'], [1, 'exact'], [2, 'single'], [3, 'weighted']
+])('PyMOL transparency_mode %i selects %s only on a full session import', async (mode, expected) => {
+    const target = viewer().setTransparencyMode('hybrid').setDepthPeelLayers(7);
+    const bytes = distanceSession([[213, 2, mode]]);
+    const model = target.addModel(bytes, 'pse');
+    expect(model.getInternalState().modelData.pymol.transparencyMode).toBe(expected);
+    expect(target.getTransparencyMode()).toBe('hybrid');
+
+    await target.addPymolSession(bytes);
+    expect(target.getTransparencyMode()).toBe(expected);
+    expect(target.getInternalState().view).toMatchObject({transparencyMode: expected, depthPeelLayers: 7});
+});
+
+test.each([
+    ['missing', []], ['unknown', [[213, 2, 99]]]
+])('a %s global PyMOL transparency mode preserves the viewer mode', async (_, settings) => {
+    const target = viewer().setTransparencyMode('exact');
+    await target.addPymolSession(distanceSession(settings, [[213, 2, 3]]));
+    expect(target.getTransparencyMode()).toBe('exact');
+});
+
+test.each([
     ['default dynamic width', 400, [], [], 0.0975],
     ['minimum dynamic width', 40, [], [], 50 * Math.tan(Math.PI / 18) / 40 * 2.5 * 1.3 * 0.75],
     ['maximum dynamic width', 4000, [], [], 50 * Math.tan(Math.PI / 18) / 4000 * 2.5 * 1.3 * 2.5],

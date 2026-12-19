@@ -1,4 +1,5 @@
 import type { AtomSpec } from '../specs';
+import type { TransparencyMode } from '../WebGL/Renderer';
 import type { ParserOptionsSpec } from './ParserOptionsSpec';
 import { base64ToArray } from '../utilities';
 import { decodePSEPickle } from './utils/pickle';
@@ -10,6 +11,8 @@ export interface PSESceneMetadata {
     /** PyMOL's one-based state number. */
     state: number;
     backgroundColor: number;
+    /** Viewer mode corresponding to the saved global transparency_mode, if recognized. */
+    transparencyMode?: TransparencyMode;
     view?: number[];
     distances: PymolDistance[];
     unsupported: string[];
@@ -26,10 +29,16 @@ const enum Setting {
     NonbondedSize = 65, LabelColor = 66, StaticSingletons = 82,
     SurfaceTransparency = 138, SurfaceColor = 144, MeshColor = 146, SphereScale = 155,
     SphereTransparency = 172, SphereColor = 173, CylindricalHelices = 180, State = 193,
-    StickTransparency = 198, RibbonColor = 235, CartoonColor = 236,
+    StickTransparency = 198, TransparencyMode = 213, RibbonColor = 235, CartoonColor = 236,
     CartoonTransparency = 279, StickColor = 376, MatrixMode = 438,
     LineColor = 526, NonbondedSphereSize = 688
 }
+
+// PyMOL's fast and uni-layer modes share our single-layer path.
+// Multi-layer uses full depth peeling, and real-time OIT uses weighted blending.
+const transparencyModes = new Map<number, TransparencyMode>([
+    [0, 'single'], [1, 'exact'], [2, 'single'], [3, 'weighted']
+]);
 
 const enum Rep {
     Sticks, Spheres, Surface, Labels, NonbondedSpheres, Cartoon, Ribbon, Lines,
@@ -272,7 +281,7 @@ function appendState(output: AtomSpec[], mol: Molecule, state: number, ctx: Cont
  * Accepts binary data or a base64-encoded string. Defaults to one merged scene at
  * the saved state. Use multimodel to separate molecules, or frames to load all states.
  * Use {@link GLViewer#addPymolSession} to also restore the saved view, background,
- * labels, distances, and molecular surfaces.
+ * transparency mode, labels, distances, and molecular surfaces.
  * @category Parsers
  * @example
    $3Dmol.getbin('data/example.pse', async function(data) {
@@ -292,6 +301,7 @@ export function PSE(data: ArrayBuffer | Uint8Array | string, options: ParserOpti
     if (!Number.isSafeInteger(state) || state < 1) throw new Error('Invalid PSE state number');
     const scene: PSESceneMetadata = {
         state, backgroundColor: ctx.color(ctx.settings.get(Setting.Background)) ?? 0,
+        transparencyMode: transparencyModes.get(ctx.settings.get(Setting.TransparencyMode)),
         view: Array.isArray(session.view) && session.view.every(Number.isFinite) ? session.view : undefined,
         distances: [], unsupported: []
     };

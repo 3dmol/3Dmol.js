@@ -22,6 +22,9 @@ skipped. It does not enumerate every PyMOL setting or rendering difference.
 | `viewer.addModels(bytes, "pse")` | One independently styleable model per visible molecular object at the saved state |
 | `viewer.addModelsAsFrames(bytes, "pse")` | One combined model with a frame for each state, starting at frame zero. Static singletons follow the session's display setting |
 
+Only `addPymolSession` applies the saved global `transparency_mode` to the
+whole viewer, including existing models.
+
 The three molecular loaders accept an `ArrayBuffer`, a `Uint8Array`, or base64. Remote structure URLs
 and the UI's **Load structure** form read PSE as binary molecular data.
 For example, a notebook can use the molecular loader with a base64 string.
