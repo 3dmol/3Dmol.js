@@ -118,7 +118,7 @@ function fixture() {
             const label = { id: `residue-${nextLabel++}` };
             labels.add(label);
             return [label];
-        }), setBackgroundColor: jest.fn(), setProjection: jest.fn()
+        }), setBackgroundColor: jest.fn(), setProjection: jest.fn(), setTransparencyMode: jest.fn(), setDepthPeelLayers: jest.fn()
     };
     return { viewer, models, container, surfaces, labels, unrelatedLabel };
 }
@@ -491,13 +491,48 @@ describe('guided molecular viewer UI', () => {
         expect(field(root, 'Background').value).toBe('#112233');
         choose(root, 'Projection', 'orthographic');
         expect(viewer.setProjection).toHaveBeenLastCalledWith('orthographic');
-        expect(onViewChange).toHaveBeenLastCalledWith({ background: '#112233', backgroundAlpha: 1, projection: 'orthographic' });
+        expect(onViewChange).toHaveBeenLastCalledWith({ background: '#112233', backgroundAlpha: 1, projection: 'orthographic', transparencyMode: 'single', depthPeelLayers: 2 });
         state.ui.setOpen(false);
         expect(state.ui.isOpen).toBe(false);
         expect(onOpenChange).toHaveBeenLastCalledWith(false);
         root.querySelector('.molui-toggle').click();
         expect(state.ui.isOpen).toBe(true);
         expect(onOpenChange).toHaveBeenLastCalledWith(true);
+    });
+
+    test.each(['weighted', 'hybrid', 'exact'])('transparency control applies and restores %s rendering', mode => {
+        const { root, state, viewer } = mount({ view: { transparencyMode: mode } });
+        expect(Array.from(field(root, 'Transparency').options, option => option.value)).toEqual(['single', 'weighted', 'hybrid', 'exact']);
+        expect(field(root, 'Transparency').value).toBe(mode);
+        expect(viewer.setTransparencyMode).toHaveBeenLastCalledWith(mode);
+        choose(root, 'Transparency', 'single');
+        expect(viewer.setTransparencyMode).toHaveBeenLastCalledWith('single');
+        expect(state.getViewSettings().transparencyMode).toBe('single');
+        state.setViewSettings({ transparencyMode: mode });
+        expect(field(root, 'Transparency').value).toBe(mode);
+    });
+
+    test('depth peel control accepts odd counts, rejects invalid input, and is enabled only for hybrid', () => {
+        const { root, state, viewer } = mount({ view: { transparencyMode: 'hybrid', depthPeelLayers: 3 } });
+        const input = field(root, 'Depth peel layers');
+        expect(input.value).toBe('3');
+        expect(input.disabled).toBe(false);
+        expect(viewer.setDepthPeelLayers).toHaveBeenLastCalledWith(3);
+        input.value = '7'; input.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(state.getViewSettings().depthPeelLayers).toBe(7);
+        for (const value of ['0', '1.5', '']) {
+            input.value = value; input.dispatchEvent(new Event('change', { bubbles: true }));
+            expect(input.validationMessage).toBeTruthy();
+            expect(state.getViewSettings().depthPeelLayers).toBe(7);
+        }
+        for (const mode of ['weighted', 'single', 'exact']) {
+            choose(root, 'Transparency', mode);
+            expect(input.disabled).toBe(true);
+            expect(input.value).toBe('7');
+        }
+        choose(root, 'Transparency', 'hybrid');
+        expect(input.disabled).toBe(false);
+        expect(input.value).toBe('7');
     });
 
     test.each([

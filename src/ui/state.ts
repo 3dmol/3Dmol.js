@@ -1,5 +1,5 @@
 import type { AtomStyleSpec, GLModel } from "../GLModel";
-import type { GLViewer, SurfaceStyleSpec } from "../GLViewer";
+import type { GLViewer, SurfaceStyleSpec, TransparencyMode } from "../GLViewer";
 import type { Label, LabelSpec } from "../Label";
 import type { AtomSelectionSpec, AtomSpec } from "../specs";
 import type { GLShape, IsoSurfaceSpec, ShapeSpec } from "../GLShape";
@@ -34,6 +34,8 @@ export interface UIViewSettings {
     background: string;
     backgroundAlpha: number;
     projection: "perspective" | "orthographic";
+    transparencyMode: TransparencyMode;
+    depthPeelLayers: number;
 }
 
 export interface UISurface {
@@ -167,6 +169,7 @@ export class StateManager {
     private distanceStart?: { atom: AtomSpec; label: Label };
 
     constructor(public readonly viewer: GLViewer, private readonly config: UIConfig = {}) {
+        StateManager.validateTransparencySettings(config.view);
         // Reinitializing an embedded viewer must not leave duplicate panels/timers.
         if (viewer.ui && viewer.ui !== this) viewer.ui.destroy();
         viewer.ui = this;
@@ -174,9 +177,13 @@ export class StateManager {
         this.viewSettings = {
             background: this.backgroundHex(config.view?.background ?? viewerConfig?.backgroundColor ?? '#ffffff'),
             backgroundAlpha: config.view?.backgroundAlpha ?? viewerConfig?.backgroundAlpha ?? 1,
-            projection: config.view?.projection ?? (viewerConfig?.orthographic ? 'orthographic' : 'perspective')
+            projection: config.view?.projection ?? (viewerConfig?.orthographic ? 'orthographic' : 'perspective'),
+            transparencyMode: config.view?.transparencyMode ?? viewer.getTransparencyMode?.() ?? viewerConfig?.transparencyMode ?? 'single',
+            depthPeelLayers: config.view?.depthPeelLayers ?? viewer.getDepthPeelLayers?.() ?? viewerConfig?.depthPeelLayers ?? 2
         };
         if (config.view) {
+            if (config.view.transparencyMode !== undefined) viewer.setTransparencyMode(this.viewSettings.transparencyMode);
+            if (config.view.depthPeelLayers !== undefined) viewer.setDepthPeelLayers(this.viewSettings.depthPeelLayers);
             viewer.setBackgroundColor(this.viewSettings.background, this.viewSettings.backgroundAlpha);
             viewer.setProjection(this.viewSettings.projection);
         }
@@ -280,20 +287,35 @@ export class StateManager {
 
     /** Application-readable appearance settings maintained by the view controls. */
     public getViewSettings(): UIViewSettings {
-        return { ...this.viewSettings };
+        return { ...this.viewSettings,
+            transparencyMode: this.viewer.getTransparencyMode?.() ?? this.viewSettings.transparencyMode,
+            depthPeelLayers: this.viewer.getDepthPeelLayers?.() ?? this.viewSettings.depthPeelLayers };
+    }
+
+    private static validateTransparencySettings(view?: Partial<UIViewSettings>, complete = false): void {
+        if ((complete || view?.transparencyMode !== undefined) && !['single', 'weighted', 'hybrid', 'exact'].includes(view?.transparencyMode)) {
+            throw new Error('Choose single-layer, weighted blended, hybrid, or exact transparency.');
+        }
+        if ((complete || view?.depthPeelLayers !== undefined) && (!Number.isSafeInteger(view?.depthPeelLayers) || view.depthPeelLayers < 1)) {
+            throw new Error('Depth peel layers must be a positive safe integer.');
+        }
     }
 
     /** Apply view settings and keep the corresponding UI controls in sync. */
     public setViewSettings(patch: Partial<UIViewSettings>): void {
-        const next = { ...this.viewSettings, ...patch };
+        const previous = this.getViewSettings();
+        const next = { ...previous, ...patch };
         if (!Number.isFinite(next.backgroundAlpha) || next.backgroundAlpha < 0 || next.backgroundAlpha > 1) {
             throw new Error('Background opacity must be between zero and one.');
         }
         if (next.projection !== 'perspective' && next.projection !== 'orthographic') {
             throw new Error('Choose perspective or orthographic projection.');
         }
+        StateManager.validateTransparencySettings(next, true);
         next.background = this.backgroundHex(next.background);
-        if (Object.keys(next).every(key => next[key] === this.viewSettings[key])) return;
+        if (Object.keys(next).every(key => next[key] === previous[key])) return;
+        if (next.transparencyMode !== previous.transparencyMode) this.viewer.setTransparencyMode(next.transparencyMode);
+        if (next.depthPeelLayers !== previous.depthPeelLayers) this.viewer.setDepthPeelLayers(next.depthPeelLayers);
         this.viewSettings = next;
         this.viewer.setBackgroundColor(next.background, next.backgroundAlpha);
         this.viewer.setProjection(next.projection);

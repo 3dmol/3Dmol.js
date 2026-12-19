@@ -50,6 +50,35 @@ const anyAlphaArray = (obj) =>
 
 describe("per-atom sphere opacity (#166)", () => {
 
+    test.each(["sphere", "stick", "line", "cross"])(
+        "explicit numeric zero opacity stays zero for uniform %s styles",
+        style => {
+            const obj = build(model => model.setStyle({}, { [style]: { opacity: 0 } }));
+            const geometry = obj.children.filter(object => object.geometry && object.material);
+            expect(geometry.length).toBeGreaterThan(0);
+            for (const object of geometry) {
+                expect(object.material.opacity).toBe(0);
+                expect(object.material.transparent).toBe(true);
+            }
+        }
+    );
+
+    test.each(["sphere", "stick", "line", "cross"])(
+        "unstyled later atoms do not reset an explicit zero %s opacity",
+        style => {
+            const obj = build(model => {
+                model.setStyle({}, {});
+                model.setStyle({ resi: 1 }, { [style]: { opacity: 0 } });
+            });
+            const geometry = obj.children.filter(object => object.geometry && object.material);
+            expect(geometry.length).toBeGreaterThan(0);
+            for (const object of geometry) {
+                expect(object.material.opacity).toBe(0);
+                expect(object.material.transparent).toBe(true);
+            }
+        }
+    );
+
     test("no opacity styled: no twin geometry and no alpha buffer", () => {
         const obj = build((m) => m.setStyle({}, { sphere: {} }));
 

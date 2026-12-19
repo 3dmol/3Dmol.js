@@ -16,11 +16,35 @@ Opening that link restores:
 - Residue labels and their styling, including parameters supplied in the original URL. Static labels retain the frame at which they were created.
 - Surfaces, their type and colors, the atoms shown and the atoms used for calculation, and the frame at which each surface was created.
 - Volumetric maps and distance measurements, including measurement colors and label visibility. Annotation shapes supplied in the URL are also preserved.
-- The camera position, clipping planes, background, projection, and trajectory frame, speed, loop, and play/pause state.
+- The camera position, clipping planes, background, projection, transparency mode and peel count, and trajectory frame, speed, loop, and play/pause state.
 
 For local files, the file contents are included in the fragment; they are not uploaded to a server. Such links can be large. Use a hosted molecular-data URL for large files, and make sure it is accessible to the people receiving the link. The fragment carries the scene settings while remote structure URLs continue to refer to their original data sources.
 
 Browser Back and Forward restore the corresponding saved scene. Moving or collapsing controls does not change the molecular settings in a link.
+
+#### Overlapping transparent objects
+
+In **View & export**, select a **Transparency** mode.
+
+- **Single layer** (`single`, default) uses fast single-layer blending.
+- **Weighted blended** (`weighted`) approximates overlapping layers with weighted blending.
+- **Hybrid** (`hybrid`) peels the front layers in depth order and blends the rest
+  by weight. **Depth peel layers** accepts a positive integer and defaults to 2.
+- **Exact** (`exact`) reads the maximum number of visible transparent fragments
+  per pixel from the GPU and peels all distinct surface depths in order.
+
+Each peel adds a rendering pass. Overlapping atoms in one molecule can contribute
+many layers at a single pixel, making Exact slow. Only Hybrid uses the manual count.
+Multilayer modes require WebGL 2 with floating-point color targets and omit
+transparent outlines. Volumes render separately. Hybrid and Exact fall back to
+Weighted blended if needed. Weighted blended falls back to Single layer.
+Each fallback emits a console warning.
+
+Use `transparencymode=exact` in a URL or call `viewer.setTransparencyMode('exact').render()`.
+For eight Hybrid layers, use `transparencymode=hybrid&depthpeellayers=8` or
+`viewer.setTransparencyMode('hybrid').setDepthPeelLayers(8).render()`.
+After rendering, `viewer.getEffectiveTransparencyMode()` reports the mode used.
+Shared links and saved sessions preserve the requested mode and peel count.
 
 
 #### Mouse Controls ####

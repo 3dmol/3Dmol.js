@@ -251,14 +251,31 @@ test('duplicate names fail before generators can overwrite a fixture', () => {
     expect(result.stderr).toContain("Duplicate render example name 'nested_demo_ts_demo_2'");
 });
 
-test('the interactive harness reports a rejected example and advances only once', () => {
+test.each([false, true])('the interactive harness advances once after rejection, with cleanup failure: %s', cleanupFails => {
     const source = fs.readFileSync(path.join(root, 'tests/auto/test.js'), 'utf8');
-    const scheduled = [], ran = [];
+    const scheduled = [], ran = [], viewers = [];
+    let firstCallback;
     const chain = new Proxy({}, { get: (_target, name) => name === 'ready' ? callback => callback() : () => chain });
+    const container = { cloneNode() { return container; } };
     const context = {
-        document: {}, console: { log() {} }, $: () => chain,
-        system: { first() { ran.push('first'); }, second() { ran.push('second'); } },
-        $3Dmol: { createViewer: () => ({}) },
+        document: { getElementById: () => container, querySelectorAll: () => [] },
+        onerror: null, onunhandledrejection: null,
+        console: { log() {} }, $: () => chain,
+        system: {
+            first(_viewer, callback) { ran.push('first'); firstCallback = callback; },
+            second() { ran.push('second'); }
+        },
+        $3Dmol: {
+            syncSurface: false,
+            setSyncSurface: jest.fn(),
+            createViewer() {
+                const viewer = { destroy: jest.fn(() => {
+                    if (cleanupFails && viewers.indexOf(viewer) === 1) throw new Error('cleanup failure');
+                }) };
+                viewers.push(viewer);
+                return viewer;
+            }
+        },
         resemble: { outputSettings() {} }, JSZip: function () {},
         setTimeout: callback => scheduled.push(callback)
     };
@@ -270,6 +287,12 @@ test('the interactive harness reports a rejected example and advances only once'
     context.onerror('duplicate report');
     expect(event.preventDefault).toHaveBeenCalledTimes(1);
     expect(scheduled).toHaveLength(1);
+    expect(viewers[0].destroy).toHaveBeenCalledTimes(1); // warmup
+    expect(viewers[1].destroy).toHaveBeenCalledTimes(1); // rejected example
+    expect(context.$3Dmol.setSyncSurface).toHaveBeenLastCalledWith(false);
     scheduled[0]();
     expect(ran).toEqual(['first', 'second']);
+    firstCallback(viewers[1]); // a late callback must not capture a disposed viewer
+    expect(scheduled).toHaveLength(1);
+    expect(viewers[2].destroy).not.toHaveBeenCalled();
 });

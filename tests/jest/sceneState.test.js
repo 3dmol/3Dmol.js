@@ -15,6 +15,12 @@ beforeEach(() => {
             setSize() {}, setClearColorHex: jest.fn(), setViewport() {}, supportsVolumetric: () => true,
             supportedExtensions: () => ({}), render: jest.fn(), dispose: jest.fn()
         };
+        let transparencyMode = this.config.transparencyMode || 'single';
+        this.renderer.setTransparencyMode = mode => { transparencyMode = mode; };
+        this.renderer.getTransparencyMode = () => transparencyMode;
+        let depthPeelLayers = this.config.depthPeelLayers ?? 2;
+        this.renderer.setDepthPeelLayers = layers => { depthPeelLayers = layers; };
+        this.renderer.getDepthPeelLayers = () => depthPeelLayers;
     });
     $3Dmol.setSyncSurface(true);
 });
@@ -29,6 +35,53 @@ function viewer() {
 }
 
 function parts(state) { return roundtrip({ shapes: state.shapes, labels: state.labels, surfaces: state.surfaces, view: state.view }); }
+
+test.each(['weighted', 'hybrid', 'exact'])('legacy view snapshots restore single-layer transparency while partial model updates retain %s', mode => {
+    const target = viewer();
+    const legacy = roundtrip(target.getInternalState());
+    delete legacy.view.transparencyMode;
+    target.setTransparencyMode(mode);
+    target.setInternalState({ models: [] }, { partial: true });
+    expect(target.getTransparencyMode()).toBe(mode);
+    target.setInternalState(legacy);
+    expect(target.getTransparencyMode()).toBe('single');
+});
+
+test.each([
+    ['weighted', 'single'], ['hybrid', 'weighted'], ['hybrid', 'single'], ['exact', 'weighted'], ['exact', 'single']
+])('scene snapshots preserve requested %s blending when rendering falls back to %s', (requested, fallback) => {
+    const source = viewer(), target = viewer();
+    source.setTransparencyMode(requested);
+    source.renderer.getEffectiveTransparencyMode = () => fallback;
+    expect(source.getEffectiveTransparencyMode()).toBe(fallback);
+    const snapshot = roundtrip(source.getInternalState());
+    expect(snapshot.view.transparencyMode).toBe(requested);
+    target.setInternalState(snapshot);
+    expect(target.getTransparencyMode()).toBe(requested);
+});
+
+test.each([{ transparencyMode: 'invalid' }, { transparencyMode: null }, { depthPeelLayers: 0 }, { depthPeelLayers: 1.5 }, { depthPeelLayers: '8' }, { depthPeelLayers: null }])('invalid scene transparency settings reject before replacing models: %j', view => {
+    const target = viewer();
+    const model = target.addModel('1\natom\nC 0 0 0\n', 'xyz');
+    target.setTransparencyMode('weighted');
+    expect(() => target.setInternalState({ models: [], view })).toThrow();
+    expect(target.getModel()).toBe(model);
+    expect(target.getTransparencyMode()).toBe('weighted');
+});
+
+test('scene snapshots preserve peel counts, partial model updates retain them, and legacy views restore two', () => {
+    const source = viewer(), target = viewer();
+    source.setDepthPeelLayers(7);
+    const snapshot = roundtrip(source.getInternalState());
+    expect(snapshot.view.depthPeelLayers).toBe(7);
+    target.setInternalState(snapshot);
+    expect(target.getDepthPeelLayers()).toBe(7);
+    target.setInternalState({ models: [] }, { partial: true });
+    expect(target.getDepthPeelLayers()).toBe(7);
+    delete snapshot.view.depthPeelLayers;
+    target.setInternalState(snapshot);
+    expect(target.getDepthPeelLayers()).toBe(2);
+});
 
 test('JSON roundtrip preserves compound/custom shapes, labels, transformed masked volumes and surface geometry', async () => {
     const source = viewer(), target = viewer();
@@ -50,11 +103,13 @@ test('JSON roundtrip preserves compound/custom shapes, labels, transformed maske
     label.hide();
     const surfaceId = await source.addSurface($3Dmol.SurfaceType.VDW, { color: 'green', opacity: 0.4 }, { elem: 'C' }, {});
     source.setBackgroundColor('navy', 0.3); source.setProjection('orthographic'); source.setSlab(-5, 10);
+    source.setTransparencyMode('weighted');
     source.render();
     const snapshot = roundtrip(source.getInternalState());
     expect(snapshot.shapes).toHaveLength(5);
     expect(snapshot.surfaces[0].parts[0].geometry.groups[0].vertices).toBeGreaterThan(0);
     target.setInternalState(snapshot);
+    expect(target.getTransparencyMode()).toBe('weighted');
     expect(parts(target.getInternalState())).toEqual(parts(snapshot));
     const restoredVolume = target.getShape(density.shapePosition);
     expect(restoredVolume.data.data).toBeInstanceOf(Float32Array);

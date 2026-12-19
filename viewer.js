@@ -36,7 +36,7 @@
     }
     function asURL(input, base = root.location?.href || baseURL) {
         let value = typeof input === 'string' ? input : input?.href || '';
-        if (/^(?:pdb|cif|cid|mmtf|url|session|state|select|style|background)=/i.test(value)) value = '?' + value;
+        if (/^(?:pdb|cif|cid|mmtf|url|session|state|select|style|background|transparencymode|depthpeellayers)=/i.test(value)) value = '?' + value;
         return new URL(value || base, base);
     }
     function inferFormat(value) {
@@ -66,6 +66,10 @@
         if (['file', 'snapshot'].includes(model.kind) && (!model.data || !['text', 'base64'].includes(model.data.encoding) || typeof model.data.value !== 'string')) throw new Error('A local model URL must include its structure data.');
         if (model.options !== undefined) assertObject(model.options, 'Parser options');
     }
+    function validateTransparencySettings(view) {
+        if (view?.transparencyMode !== undefined && !['single', 'weighted', 'hybrid', 'exact'].includes(view.transparencyMode)) throw new Error('Unsupported transparency mode.');
+        if (view?.depthPeelLayers !== undefined && (!Number.isSafeInteger(view.depthPeelLayers) || view.depthPeelLayers < 1)) throw new Error('Depth peel layers must be a positive safe integer.');
+    }
     function validateScene(scene) {
         assertObject(scene, 'Viewer state'); safeJSON(scene);
         for (const key of ['models', 'selections', 'surfaces']) if (!Array.isArray(scene[key])) throw new Error(`Viewer state needs a ${key} list.`);
@@ -89,6 +93,7 @@
         if (scene.view !== undefined) {
             assertObject(scene.view, 'View settings');
             if (scene.view.projection !== undefined && !['perspective', 'orthographic'].includes(scene.view.projection)) throw new Error('Unsupported projection.');
+            validateTransparencySettings(scene.view);
             if (scene.view.camera && (!Array.isArray(scene.view.camera) || scene.view.camera.length !== 8 || scene.view.camera.some(value => typeof value !== 'number' || !Number.isFinite(value)))) throw new Error('The camera needs eight finite numbers.');
             if (scene.view.frame !== undefined && !Number.isInteger(scene.view.frame)) throw new Error('The trajectory frame must be an integer.');
             if (scene.view.backgroundAlpha !== undefined && (typeof scene.view.backgroundAlpha !== 'number' || scene.view.backgroundAlpha < 0 || scene.view.backgroundAlpha > 1)) throw new Error('Background opacity must be between zero and one.');
@@ -152,11 +157,13 @@
                     : { type: 'property', spec: copy(selection), prop: settings.prop, scheme: settings.scheme, ...(settings.range ? { range: settings.range } : {}) });
             } else if (key === 'session') {
                 if (!value.trim()) throw new Error('A session name is required.'); scene.session = value;
-            } else if (['background', 'backgroundalpha', 'projection', 'frame', 'fps', 'loop', 'playing', 'view', 'open'].includes(key)) {
+            } else if (['background', 'backgroundalpha', 'projection', 'transparencymode', 'depthpeellayers', 'frame', 'fps', 'loop', 'playing', 'view', 'open'].includes(key)) {
                 if (key === 'view') scene.view.camera = value.trim().startsWith('[') ? JSON.parse(value) : value.split(',').map(Number);
                 else if (key === 'open') scene.open = !['0', 'false'].includes(value.toLowerCase());
                 else if (['frame', 'fps', 'backgroundalpha'].includes(key)) scene.view[key === 'backgroundalpha' ? 'backgroundAlpha' : key] = Number(value);
                 else if (key === 'loop' || key === 'playing') scene.view[key] = !['0', 'false'].includes(value.toLowerCase());
+                else if (key === 'transparencymode') scene.view.transparencyMode = value;
+                else if (key === 'depthpeellayers') scene.view.depthPeelLayers = Number(value);
                 else scene.view[key] = value;
             } else throw new Error(`Unknown viewer URL parameter: ${rawKey}.`);
         }
@@ -436,7 +443,9 @@
                 viewer.zoomTo();
                 if (scene.view?.slab) viewer.setSlab(scene.view.slab.near, scene.view.slab.far);
                 if (scene.view?.camera) viewer.setView(scene.view.camera);
-                makeState(scene);
+                // A full URL restore selects its own mode, including the legacy default.
+                // Generic UI/session creation can still inherit the viewer's active mode.
+                makeState({ ...scene, view: { ...scene.view, transparencyMode: scene.view?.transparencyMode ?? 'single', depthPeelLayers: scene.view?.depthPeelLayers ?? 2 } });
                 modelList(viewer).forEach((model, i) => state.modelTitles.set(model.getID(), scene.models[i].title || scene.models[i].value));
                 const labels = [];
                 state.batch(() => {
@@ -548,6 +557,8 @@
         }
         function acceptSessionState(internal, sections) {
             if (disposed || restoringURL) return Promise.resolve();
+            validateTransparencySettings(internal.view);
+            validateTransparencySettings(internal.viewSettings);
             if (sessionUpdate) {
                 sessionUpdate.pending = { internal, sections: sessionUpdate.pending
                     ? (!sections || !sessionUpdate.pending.sections ? undefined : Array.from(new Set([...sessionUpdate.pending.sections, ...sections])))

@@ -205,11 +205,84 @@ describe("UI appearance state", () => {
         expect(viewer.setProjection).toHaveBeenLastCalledWith('orthographic');
         const changed = jest.fn(); state.subscribe(changed);
         state.setViewSettings({ backgroundAlpha: 0.5 });
-        expect(onViewChange).toHaveBeenCalledWith({ background: '#000080', backgroundAlpha: 0.5, projection: 'orthographic' });
+        expect(onViewChange).toHaveBeenCalledWith({ background: '#000080', backgroundAlpha: 0.5, projection: 'orthographic', transparencyMode: 'single', depthPeelLayers: 2 });
         expect(changed).toHaveBeenCalledTimes(1);
         state.getViewSettings().background = '#ff0000';
         expect(state.getViewSettings().background).toBe('#000080');
         expect(() => state.setViewSettings({ backgroundAlpha: -1 })).toThrow();
+        state.destroy();
+    });
+
+    test.each(['weighted', 'hybrid', 'exact'])("%s transparency starts from the requested viewer mode and roundtrips through view settings", selected => {
+        const { viewer } = fixture();
+        viewer.setBackgroundColor = jest.fn(); viewer.setProjection = jest.fn();
+        let mode = selected;
+        viewer.getTransparencyMode = () => mode;
+        viewer.getEffectiveTransparencyMode = () => 'single';
+        viewer.setTransparencyMode = jest.fn(value => { mode = value; });
+        const onViewChange = jest.fn(), state = new StateManager(viewer, { onViewChange });
+        expect(state.getViewSettings().transparencyMode).toBe(selected);
+        state.setViewSettings({ transparencyMode: 'single' });
+        expect(viewer.setTransparencyMode).toHaveBeenLastCalledWith('single');
+        expect(onViewChange).toHaveBeenLastCalledWith(expect.objectContaining({ transparencyMode: 'single' }));
+        const saved = JSON.parse(JSON.stringify(state.getViewSettings()));
+        state.setViewSettings({ transparencyMode: selected });
+        state.setViewSettings(saved);
+        expect(state.getViewSettings().transparencyMode).toBe('single');
+        const calls = viewer.setTransparencyMode.mock.calls.length;
+        expect(() => state.setViewSettings({ transparencyMode: 'invalid' })).toThrow();
+        expect(viewer.setTransparencyMode).toHaveBeenCalledTimes(calls);
+        expect(state.getViewSettings().transparencyMode).toBe('single');
+        // External viewer API calls must also survive UI snapshots and unrelated UI edits.
+        viewer.setTransparencyMode(selected);
+        expect(state.getViewSettings().transparencyMode).toBe(selected);
+        state.setViewSettings({ backgroundAlpha: 0.5 });
+        expect(state.getViewSettings().transparencyMode).toBe(selected);
+        state.destroy();
+    });
+
+    test('invalid initial mode leaves an existing UI untouched', () => {
+        const { viewer } = fixture();
+        viewer.setTransparencyMode = jest.fn();
+        const state = new StateManager(viewer);
+        const destroy = jest.spyOn(state, 'destroy');
+        expect(() => new StateManager(viewer, { view: { transparencyMode: 'invalid' } })).toThrow();
+        expect(viewer.ui).toBe(state);
+        expect(destroy).not.toHaveBeenCalled();
+        expect(viewer.setTransparencyMode).not.toHaveBeenCalled();
+        state.destroy();
+    });
+
+    test('peel count follows external API changes and survives managed view updates', () => {
+        const { viewer } = fixture();
+        let layers = 3;
+        viewer.getDepthPeelLayers = () => layers;
+        viewer.setDepthPeelLayers = jest.fn(value => { layers = value; });
+        viewer.setBackgroundColor = jest.fn(); viewer.setProjection = jest.fn();
+        const state = new StateManager(viewer);
+        expect(state.getViewSettings().depthPeelLayers).toBe(3);
+        state.setViewSettings({ depthPeelLayers: 7 });
+        expect(viewer.setDepthPeelLayers).toHaveBeenLastCalledWith(7);
+        const saved = JSON.parse(JSON.stringify(state.getViewSettings()));
+        viewer.setDepthPeelLayers(11);
+        state.setViewSettings({ backgroundAlpha: 0.5 });
+        expect(state.getViewSettings().depthPeelLayers).toBe(11);
+        state.setViewSettings(saved);
+        expect(layers).toBe(7);
+        state.destroy();
+    });
+
+    test.each([0, -1, 1.5, NaN, Infinity, '8', null, Number.MAX_SAFE_INTEGER + 1])('invalid UI peel count %j rejects before changing view or replacing controls', layers => {
+        const { viewer } = fixture();
+        viewer.setDepthPeelLayers = jest.fn(); viewer.setTransparencyMode = jest.fn();
+        const state = new StateManager(viewer);
+        const destroy = jest.spyOn(state, 'destroy');
+        expect(() => state.setViewSettings({ transparencyMode: 'hybrid', depthPeelLayers: layers })).toThrow();
+        expect(() => new StateManager(viewer, { view: { depthPeelLayers: layers } })).toThrow();
+        expect(viewer.ui).toBe(state);
+        expect(destroy).not.toHaveBeenCalled();
+        expect(viewer.setDepthPeelLayers).not.toHaveBeenCalled();
+        expect(viewer.setTransparencyMode).not.toHaveBeenCalled();
         state.destroy();
     });
 

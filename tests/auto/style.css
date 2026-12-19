@@ -19,7 +19,8 @@ table, th, td {
 
 img{
     width:400px;
-    height:400px;
+    max-width:100%;
+    height:auto;
 }
 
 h3 {

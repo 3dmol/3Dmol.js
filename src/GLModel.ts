@@ -2001,14 +2001,14 @@ export class GLModel {
                 testOpacities = { line: undefined, cross: undefined, stick: undefined, sphere: undefined };
                 for (j in testOpacities) {
                     if (atom.style[j]) {
-                        if (atom.style[j].opacity)
+                        if (atom.style[j].opacity !== undefined)
                             testOpacities[j] = parseFloat(atom.style[j].opacity);
                         else
                             testOpacities[j] = 1;
 
                     } else testOpacities[j] = undefined;
 
-                    if (opacities[j]) {
+                    if (opacities[j] !== undefined) {
                         if (testOpacities[j] != undefined && opacities[j] != testOpacities[j]) {
                             // Disagreeing SPHERE opacities are no longer an ambiguity (issue
                             // #166) -- those atoms render per-vertex out of _transSphereGeo, so

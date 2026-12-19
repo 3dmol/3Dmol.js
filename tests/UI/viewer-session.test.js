@@ -55,7 +55,7 @@ async function fixture(options = {}) {
         constructor(_viewer, config) {
             this.selections = new Map(); this.surfaces = new Map(); this.modelTitles = new Map();
             this.controls = { edit: config.edit ?? true, trajectory: config.trajectory ?? true };
-            this.view = {};
+            this.view = config.view || {};
             this.ui = {
                 element: { isConnected: true, hidden: false }, isOpen: false,
                 getTrajectorySettings: () => ({ frame: currentFrame, playing: false }),
@@ -94,6 +94,61 @@ describe('classroom state updates', () => {
     afterEach(() => {
         current?.app.destroy(); current = undefined;
         jest.useRealTimers();
+    });
+
+    test.each(['weighted', 'hybrid', 'exact'])('URL navigation restores requested %s transparency and the legacy default', async mode => {
+        current = await fixture({ url: 'https://example.test/viewer.html?transparencyMode=' + mode });
+        const { app, win } = current;
+        expect(app.state.getViewSettings().transparencyMode).toBe(mode);
+        await app.loadURL('https://example.test/viewer.html');
+        expect(app.state.getViewSettings().transparencyMode).toBe('single');
+        await app.loadURL(serialize({ models: [], selections: [], surfaces: [], view: { transparencyMode: mode } }, win.location.href));
+        expect(app.state.getViewSettings().transparencyMode).toBe(mode);
+        await app.loadURL(serialize({ models: [], selections: [], surfaces: [], view: {} }, win.location.href));
+        expect(app.state.getViewSettings().transparencyMode).toBe('single');
+    });
+
+    test.each(['weighted', 'hybrid', 'exact'])('classroom snapshots preserve requested %s transparency', async mode => {
+        current = await fixture({ url: 'https://example.test/viewer.html?transparencymode=' + mode });
+        current.viewer.getInternalState = () => ({ models: [], view: { transparencyMode: mode } });
+        const snapshot = current.app.getSessionState();
+        expect(snapshot.viewSettings.transparencyMode).toBe(mode);
+        expect(snapshot.view.transparencyMode).toBe(mode);
+        const restore = current.app.acceptSessionState({ ...sessionState(1), viewSettings: { transparencyMode: mode } });
+        await flushMicrotasks(); current.frames[0].resolve(); await restore;
+        expect(current.app.state.getViewSettings().transparencyMode).toBe(mode);
+    });
+
+    test('peel counts survive URL and session roundtrips while legacy URLs reset the default', async () => {
+        current = await fixture({ url: 'https://example.test/viewer.html?transparencymode=hybrid&depthpeellayers=7' });
+        current.viewer.getInternalState = () => ({ models: [], view: { transparencyMode: 'hybrid', depthPeelLayers: 7 } });
+        const { app, win } = current;
+        expect(app.state.getViewSettings().depthPeelLayers).toBe(7);
+        expect(app.getSessionState().viewSettings.depthPeelLayers).toBe(7);
+        await app.loadURL('https://example.test/viewer.html');
+        expect(app.state.getViewSettings().depthPeelLayers).toBe(2);
+        await app.loadURL(serialize({ models: [], selections: [], surfaces: [], view: { transparencyMode: 'hybrid', depthPeelLayers: 3 } }, win.location.href));
+        expect(app.state.getViewSettings().depthPeelLayers).toBe(3);
+        const restore = app.acceptSessionState({ ...sessionState(1), viewSettings: { transparencyMode: 'hybrid', depthPeelLayers: 9 } });
+        await flushMicrotasks(); current.frames[0].resolve(); await restore;
+        expect(app.state.getViewSettings().depthPeelLayers).toBe(9);
+    });
+
+    test('invalid session mode rejects before replacing controls or models', async () => {
+        current = await fixture();
+        const controls = current.app.state;
+        expect(() => current.app.acceptSessionState({ ...sessionState(1), viewSettings: { transparencyMode: 'invalid' } })).toThrow();
+        expect(current.app.state).toBe(controls);
+        expect(current.connectedControls()).toBe(1);
+        expect(current.viewer.setInternalState).not.toHaveBeenCalled();
+    });
+
+    test.each([0, 1.5, '8', null])('invalid session peel count %j rejects before applying models', async depthPeelLayers => {
+        current = await fixture();
+        const controls = current.app.state;
+        expect(() => current.app.acceptSessionState({ ...sessionState(1), viewSettings: { depthPeelLayers } })).toThrow();
+        expect(current.app.state).toBe(controls);
+        expect(current.viewer.setInternalState).not.toHaveBeenCalled();
     });
 
 

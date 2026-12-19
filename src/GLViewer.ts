@@ -11,6 +11,8 @@ import { ProteinSurface, SurfaceType, syncSurface } from "./ProteinSurface4";
 import { VolumeData } from "./VolumeData";
 import { GLVolumetricRender, VolumetricRendererSpec } from "./VolumetricRender";
 import { Camera, Coloring, Fog, FrontSide, Geometry, Light, Line, LineBasicMaterial, Material, Mesh, MeshDoubleLambertMaterial, MeshLambertMaterial, Object3D, Projector, Raycaster, Renderer, Scene } from "./WebGL";
+import type { TransparencyMode } from "./WebGL/Renderer";
+export type { TransparencyMode } from "./WebGL/Renderer";
 import { Matrix3, Matrix4, Quaternion, Vector3, XYZ } from "./WebGL/math";
 import { CC, ColorschemeSpec, ColorSpec, elementColors } from "./colors";
 import { AtomSelectionSpec, AtomSpec } from "./specs";
@@ -250,9 +252,13 @@ export class GLViewer {
     };
 
     private setupRenderer() {
+        const transparencyMode = this.config.transparencyMode ?? this.renderer?.getTransparencyMode?.() ?? 'single';
+        const depthPeelLayers = this.config.depthPeelLayers !== undefined ? this.config.depthPeelLayers : this.renderer?.getDepthPeelLayers?.() ?? 2;
         this.renderer?.dispose();
         let rendopt = {
             ...this.config,
+            transparencyMode,
+            depthPeelLayers,
             preserveDrawingBuffer: true, //so we can export images
             premultipliedAlpha: false,/* more traditional compositing with background */
             //cannot initialize with zero size - render will start out lost
@@ -1086,12 +1092,16 @@ export class GLViewer {
 
     /**
      * Replace the stored configuration object. This does not merge with the
-     * previous configuration or reinitialize the viewer. Ambient occlusion is
-     * applied immediately when supplied; use dedicated setters for other live
+     * previous configuration or reinitialize the viewer. Ambient occlusion and
+     * transparency settings are applied immediately when supplied; use dedicated setters for other live
      * changes. Many {@link ViewerSpec} settings are read only during creation.
      * @param {ViewerSpec} c - Replacement configuration.
      */
     public setConfig(c: ViewerSpec) {
+        // Validate before changing either transparency setting or the configuration.
+        if (c.depthPeelLayers !== undefined) GLViewer.validateDepthPeelLayers(c.depthPeelLayers);
+        if (c.transparencyMode !== undefined) this.renderer.setTransparencyMode(c.transparencyMode);
+        if (c.depthPeelLayers !== undefined) this.renderer.setDepthPeelLayers(c.depthPeelLayers);
         this.config = c;
         if (c.ambientOcclusion) {
             this.renderer.enableAmbientOcclusion(c.ambientOcclusion);
@@ -1141,6 +1151,8 @@ export class GLViewer {
         });
         state.view = { backgroundColor: this.bgColor, backgroundAlpha: this.bgAlpha,
             projection: this.camera.ortho ? 'orthographic' : 'perspective', slab: this.getSlab(),
+            transparencyMode: this.getTransparencyMode(),
+            depthPeelLayers: this.getDepthPeelLayers(),
             fog: this.config.disableFog ? false : { fogStart: this.fogStart, fogEnd: this.fogEnd } };
         return state;
     }
@@ -1151,6 +1163,11 @@ export class GLViewer {
      * Callback source strings are never restored or evaluated.
      */
     public setInternalState(state, options: { partial?: boolean } = {}) {
+        const transparencyMode = state.view?.transparencyMode;
+        if (transparencyMode !== undefined && !['single', 'weighted', 'hybrid', 'exact'].includes(transparencyMode)) {
+            throw new Error('Unknown transparency mode: ' + transparencyMode);
+        }
+        if (state.view?.depthPeelLayers !== undefined) GLViewer.validateDepthPeelLayers(state.view.depthPeelLayers);
         const has = (section: string) => !options.partial || Object.prototype.hasOwnProperty.call(state, section);
         if (has('models')) {
             this.removeAllModels();
@@ -1201,6 +1218,12 @@ export class GLViewer {
             const view = state.view;
             this.setBackgroundColor(view.backgroundColor, view.backgroundAlpha);
             if (view.projection) this.setProjection(view.projection);
+            if (view.transparencyMode !== undefined || this.getTransparencyMode() !== 'single') {
+                this.setTransparencyMode(view.transparencyMode ?? 'single');
+            }
+            if (view.depthPeelLayers !== undefined || this.getDepthPeelLayers() !== 2) {
+                this.setDepthPeelLayers(view.depthPeelLayers ?? 2);
+            }
             if (view.slab) this.setSlab(view.slab.near, view.slab.far);
             if (view.fog !== undefined) this.enableFog(view.fog);
         }
@@ -1775,6 +1798,84 @@ export class GLViewer {
         this.camera.ortho = (proj === "orthographic");
         this.setSlabAndFog();
     };
+
+    /**
+     * Select transparency rendering, then call render() to apply.
+     *
+     * - `single` (default) uses fast single-layer blending.
+     * - `weighted` approximates overlapping layers with weighted blending.
+     * - `hybrid` peels the front layers (two by default) and blends the rest
+     *   by weight. Adjust the count with setDepthPeelLayers().
+     * - `exact` counts visible transparent fragments per pixel and uses the
+     *   maximum to peel all distinct surface depths. Dense overlaps can be slow.
+     *
+     * Multilayer modes require WebGL 2 with floating-point color targets and
+     * omit transparent outlines. Volumes render separately. Hybrid and exact
+     * fall back to weighted if needed. Weighted falls back to single.
+     * Each fallback emits a warning.
+     * @param {TransparencyMode} mode Transparency mode.
+     * @return {GLViewer} This viewer.
+     * @see GLViewer#getEffectiveTransparencyMode
+     * @example
+     viewer.setTransparencyMode('hybrid');
+     viewer.setBackgroundColor('white');
+     viewer.addSphere({center: {x: -0.8, y: 0, z: 0.5}, radius: 1.6,
+         color: 'royalblue', opacity: 0.45});
+     viewer.addSphere({center: {x: 0.8, y: 0, z: -0.5}, radius: 1.6,
+         color: 'crimson', opacity: 0.45});
+     viewer.zoomTo();
+     viewer.render();
+     */
+    public setTransparencyMode(mode: TransparencyMode): this {
+        this.renderer.setTransparencyMode(mode);
+        this.config.transparencyMode = mode;
+        return this;
+    }
+
+    /** Return the requested transparency mode, defaulting to "single", even when a fallback is used. */
+    public getTransparencyMode(): TransparencyMode {
+        return this.renderer?.getTransparencyMode?.() ?? this.config?.transparencyMode ?? 'single';
+    }
+
+    private static validateDepthPeelLayers(layers: number): void {
+        if (!Number.isSafeInteger(layers) || layers < 1) throw new Error('Depth peel layers must be a positive safe integer.');
+    }
+
+    /**
+     * Set the number of exact transparent depth layers in hybrid mode, then call render().
+     * Defaults to 2. Any positive safe integer is valid. More layers require more
+     * passes without increasing peel-buffer memory. Other modes ignore this setting.
+     * @param {number} layers Number of depth layers to peel.
+     * @return {GLViewer} This viewer.
+     * @example
+     viewer.setTransparencyMode('hybrid');
+     viewer.setDepthPeelLayers(8);
+     viewer.setBackgroundColor('white');
+     for (var i = 0; i < 6; i++) {
+         viewer.addSphere({center: {x: i * 0.35 - 0.9, y: 0, z: -i * 0.7}, radius: 1.4,
+             color: i % 2 ? 'royalblue' : 'orange', opacity: 0.3});
+     }
+     viewer.zoomTo();
+     viewer.render();
+     */
+    public setDepthPeelLayers(layers: number): this {
+        this.renderer.setDepthPeelLayers(layers);
+        this.config.depthPeelLayers = layers;
+        return this;
+    }
+
+    /** Return the configured hybrid depth-peel count, defaulting to 2. */
+    public getDepthPeelLayers(): number {
+        return this.renderer?.getDepthPeelLayers?.() ?? this.config?.depthPeelLayers ?? 2;
+    }
+
+    /**
+     * Call after render() to get the mode used, including any fallback.
+     * getTransparencyMode() retains the requested mode.
+     */
+    public getEffectiveTransparencyMode(): TransparencyMode {
+        return this.renderer?.getEffectiveTransparencyMode?.() ?? this.getTransparencyMode();
+    }
 
     /**
      * Set global view styles.
@@ -6092,6 +6193,14 @@ export interface ViewerSpec {
     outline?: OutlineStyle;
     /** Ambient occlusion settings */
     ambientOcclusion?: AmbientOcclusionStyle;
+    /**
+     * Choose `single` (default), `weighted`, `hybrid`, or `exact`.
+     * See {@link GLViewer#setTransparencyMode} for behavior and GPU requirements.
+     */
+    transparencyMode?: TransparencyMode;
+    /** Number of front layers to peel in hybrid mode only. Defaults to 2.
+     * See {@link GLViewer#setDepthPeelLayers}. */
+    depthPeelLayers?: number;
 
 };
 

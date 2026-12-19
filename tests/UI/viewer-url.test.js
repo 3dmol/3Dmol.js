@@ -231,7 +231,7 @@ describe('standalone viewer URL API', () => {
             ],
             selections: [{ name: 'A+B & "pocket"', spec: { model: [0, 1], resi: ['10-20', 25], not: { elem: 'H' } }, styles: [{ spec: { sphere: { scale: 0.7, opacity: 0.3 } }, hidden: false }, { spec: { cross: { radius: 0.2 } }, hidden: true }], hidden: true, additive: true, labelsEnabled: true, labelStyle: { fontSize: 14, backgroundOpacity: 0.8, fontColor: '#000066' } }],
             surfaces: [{ name: 'Pocket surface', spec: { model: 0, chain: 'B' }, calculationSpec: { model: 0 }, style: { colorscheme: 'greenCarbon', opacity: 0.65 }, type: 2, frame: 0 }],
-            view: { background: '#010266', backgroundAlpha: 0.5, projection: 'orthographic', camera: [1, 2, 3, -75, 0, 0, 0, 1], frame: 1, fps: 24, loop: false, playing: false },
+            view: { background: '#010266', backgroundAlpha: 0.5, projection: 'orthographic', transparencyMode: 'weighted', camera: [1, 2, 3, -75, 0, 0, 0, 1], frame: 1, fps: 24, loop: false, playing: false },
             open: false
         };
         const url = ViewerURL.serialize(scene, baseURL + '?pdb=obsolete#old');
@@ -255,9 +255,27 @@ describe('standalone viewer URL API', () => {
         expect(() => parse(url)).toThrow();
     });
 
-    test.each([{ fps: 0 }, { frame: 1.5 }, { backgroundAlpha: 2 }, { projection: 'fisheye' }, { slab: { near: 'bad', far: 10 } }])('rejects invalid saved view settings before applying a scene: %j', view => {
+    test.each([{ fps: 0 }, { frame: 1.5 }, { backgroundAlpha: 2 }, { projection: 'fisheye' }, { transparencyMode: 'invalid' }, { depthPeelLayers: 0 }, { depthPeelLayers: 1.5 }, { depthPeelLayers: '8' }, { depthPeelLayers: null }, { slab: { near: 'bad', far: 10 } }])('rejects invalid saved view settings before applying a scene: %j', view => {
         const scene = { models: [], selections: [], surfaces: [], view };
         expect(() => parse('#state=' + encodeURIComponent(JSON.stringify(scene)))).toThrow();
+    });
+
+    test('reads selectable transparency from a URL and rejects unknown modes', () => {
+        for (const mode of ['single', 'weighted', 'hybrid', 'exact']) {
+            const scene = parse('?transparencyMode=' + mode);
+            expect(scene.view.transparencyMode).toBe(mode);
+            expect(parse(ViewerURL.serialize(scene, baseURL)).view.transparencyMode).toBe(mode);
+        }
+        expect(() => parse('?transparencyMode=invalid')).toThrow('Unsupported transparency mode');
+    });
+
+    test('reads odd peel counts from URLs and preserves them in saved state', () => {
+        const scene = parse('depthpeellayers=7&transparencymode=hybrid');
+        expect(scene.view.depthPeelLayers).toBe(7);
+        expect(parse(ViewerURL.serialize(scene, baseURL)).view.depthPeelLayers).toBe(7);
+        for (const value of ['0', '-1', '1.5', '', 'NaN', 'Infinity', '9007199254740992']) {
+            expect(() => parse('?depthpeellayers=' + value)).toThrow();
+        }
     });
 });
 

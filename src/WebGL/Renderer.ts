@@ -21,6 +21,10 @@ import {
 import { Matrix4, Vector3, Matrix3 } from "./math";
 import { Mesh, Line, Sprite } from "./objects";
 import { ShaderLib, ShaderUtils } from "./shaders";
+import weightedTransparencyFragment from "./shaders/weightedTransparency.frag";
+import weightedCompositeFragment from "./shaders/weightedComposite.frag";
+import hybridAccumulateFragment from "./shaders/hybridAccumulate.frag";
+import exactReduceFragment from "./shaders/exactReduce.frag";
 import { SpritePlugin } from "./SpritePlugin";
 import { disposeMaterials } from "./disposeObjectResources";
 
@@ -28,6 +32,17 @@ import { disposeMaterials } from "./disposeObjectResources";
 var _offscreen_singleton = null;
 var _gl_singleton = null;
 
+/** Surface transparency modes. Hybrid and exact share the depth peeling passes. */
+export type TransparencyMode = 'single' | 'weighted' | 'hybrid' | 'exact';
+
+function usesDepthPeeling(mode: TransparencyMode) {
+  return mode === 'hybrid' || mode === 'exact';
+}
+
+// Half floats represent every integer through 2048. At that boundary we
+// peel a full batch and count again behind it, so saturation cannot drop layers.
+const EXACT_COUNT_LIMIT = 2048;
+const REDUCTION_SIZE = 4;
 
 export class Renderer {
   row: any;
@@ -124,6 +139,46 @@ export class Renderer {
   private _depthTexture = null;
   private _shadingTexture = null;
   private _scratchTexture = null;
+  // Weighted transparency owns optional color targets, sharing the opaque depth
+  // texture. These are allocated only when this mode renders transparent objects.
+  private _oitFramebuffer = null;
+  private _oitAccumTexture = null;
+  private _oitRevealTexture = null;
+  private _oitCompositeTexture = null;
+  private _oitCompositeProgram = null;
+  private _oitVertexPosition = -1;
+  private _oitWidth = -1;
+  private _oitHeight = -1;
+  private _oitUnavailable = false;
+  private _oitFailureReason = '';
+  private _oitFallbackWarned = false;
+  private _oitScreenProgram = null;
+  private _oitScreenVertexPosition = -1;
+  private _oitPresentationUnavailable = false;
+  private _premultipliedScene = false;
+  private _weightedAlphaMax?: WeakMap<object, { array: Float32Array; max: number }>;
+  private _weightedPass = 0;
+  // Hybrid and exact peel the nearest transparent depths in order.
+  // Two alternating depths, a reusable peel color, and an accumulated front
+  // color keep storage independent of the requested number of layers.
+  private _hybridFramebuffer = null;
+  private _hybridColorTextures: WebGLTexture[] = [];
+  private _hybridDepthTextures: WebGLTexture[] = [];
+  private _hybridCompositeProgram = null;
+  private _hybridVertexPosition = -1;
+  private _hybridAccumProgram = null;
+  private _hybridAccumVertexPosition = -1;
+  private _hybridLayer = 0;
+  private _depthPeelLayers = 2;
+  private _hybridWidth = -1;
+  private _hybridHeight = -1;
+  private _hybridUnavailable = false;
+  private _hybridFailureReason = '';
+  private _hybridFallbackWarned = false;
+  private _exactReductionProgram = null;
+  private _exactReductionVertexPosition = -1;
+  private _exactReductionTexture: WebGLTexture = null;
+  private _exactCount: Float32Array;
   private _canvas: any;
   private _precision: any;
   private _alpha: any;
@@ -138,6 +193,8 @@ export class Renderer {
   private _outlineStickImposterMaterial: StickImposterOutlineMaterial;
   private _outlineEnabled: boolean;
   private _AOEnabled: boolean;
+  private _transparencyMode: TransparencyMode = 'single';
+  private _effectiveTransparencyMode: TransparencyMode = 'single';
   private _AOstrength: number = 1.0;
   private _AOradius: number = 5.0;
   private _extInstanced: any;
@@ -149,6 +206,8 @@ export class Renderer {
 
   constructor(parameters) {
     parameters = parameters || {};
+    this.setTransparencyMode(parameters.transparencyMode ?? 'single');
+    this.setDepthPeelLayers(parameters.depthPeelLayers !== undefined ? parameters.depthPeelLayers : 2);
     this.row = parameters.row;
     this.col = parameters.col;
     this.rows = parameters.rows;
@@ -239,6 +298,11 @@ export class Renderer {
       this._outlineStickImposterMaterial,
     ]);
     this.sprites.dispose();
+    this.releaseHybridTransparency();
+    this.releaseWeightedTransparency();
+    if (this._oitScreenProgram) this.deallocateMaterial({ program: this._oitScreenProgram });
+    this._oitScreenProgram = null;
+    this._weightedAlphaMax = undefined;
 
     if (this._gl) {
       for (const entry of this._programs) this._gl.deleteProgram(entry.program);
@@ -285,6 +349,46 @@ export class Renderer {
 
   getPrecision() {
     return this._precision;
+  }
+
+  getTransparencyMode(): TransparencyMode {
+    return this._transparencyMode;
+  }
+
+  getDepthPeelLayers(): number {
+    return this._depthPeelLayers;
+  }
+
+  setDepthPeelLayers(layers: number) {
+    if (!Number.isSafeInteger(layers) || layers < 1) {
+      throw new Error('depthPeelLayers must be a positive safe integer');
+    }
+    // Targets and shader programs are independent of this value. Only hybrid
+    // rendering consults it, so other modes incur no extra rendering work.
+    this._depthPeelLayers = layers;
+  }
+
+  /** Actual rendering mode; weighted capability/failure fallback is resolved on render. */
+  getEffectiveTransparencyMode(): TransparencyMode {
+    return this._effectiveTransparencyMode;
+  }
+
+  setTransparencyMode(mode: TransparencyMode) {
+    if (mode !== 'single' && mode !== 'weighted' && !usesDepthPeeling(mode)) {
+      throw new Error("Unknown transparency mode: " + mode);
+    }
+    this._transparencyMode = mode;
+    this._effectiveTransparencyMode = 'single';
+    // An explicit request permits retrying a failed allocation/program build.
+    if (mode !== 'single') {
+      this._oitUnavailable = false;
+      this._oitFailureReason = '';
+      this._oitFallbackWarned = false;
+      this._oitPresentationUnavailable = false;
+      this._hybridUnavailable = false;
+      this._hybridFailureReason = '';
+      this._hybridFallbackWarned = false;
+    } else this._weightedAlphaMax = undefined;
   }
 
   setClearColorHex(hex, alpha) {
@@ -496,8 +600,13 @@ export class Renderer {
       wireframe: material.wireframe,
       fragdepth: material.imposter,
       volumetric: material.volumetric,
-      shaded: material.shaded
+      shaded: material.shaded,
+      weighted: this._effectiveTransparencyMode !== 'single' && material.transparent && !material.volumetric,
+      hybrid: usesDepthPeeling(this._effectiveTransparencyMode) && material.transparent && !material.volumetric,
+      linearOpacity: shaderID === 'basic'
     };
+    material.__webglWeighted = !!parameters.weighted;
+    material.__webglHybrid = !!parameters.hybrid;
 
     material.program = this.buildProgram(
       material.fragmentShader,
@@ -505,6 +614,15 @@ export class Renderer {
       material.uniforms,
       parameters
     );
+    if (!material.program) {
+      if (parameters.hybrid) {
+        this._hybridUnavailable = true;
+        this._hybridFailureReason = 'depth peeling geometry shader compilation/linking failed';
+      } else if (parameters.weighted) {
+        this._oitUnavailable = true;
+        this._oitFailureReason = 'weighted geometry shader compilation/linking failed';
+      }
+    }
   }
 
   renderBuffer(camera, lights, fog, material, geometryGroup, object) {
@@ -595,6 +713,7 @@ export class Renderer {
     // a millisecond. (Groups sort independently; cross-group order is not guaranteed, the
     // same granularity limit the renderer's per-object sort already has.)
     if (
+      this._effectiveTransparencyMode === 'single' &&
       material.transparent &&
       object.geometry &&
       object.geometry.alpha &&
@@ -900,19 +1019,23 @@ export class Renderer {
     this.info.render.faces = 0;
     this.info.render.points = 0;
 
+    this.setViewport();
     this._currentWidth = this._viewportWidth;
     this._currentHeight = this._viewportHeight;
 
-    this.setViewport();
-    this.setFrameBuffer();
-
-    this._gl.clearColor(this._clearColor.r, this._clearColor.g, this._clearColor.b, this._clearAlpha);
-    this.clear(true, true, true);
+    const weightedRequested = this._transparencyMode !== 'single';
+    this._premultipliedScene = false;
+    if (!weightedRequested) {
+      this.setFrameBuffer();
+      this._gl.clearColor(this._clearColor.r, this._clearColor.g, this._clearColor.b, this._clearAlpha);
+      this.clear(true, true, true);
+    }
 
     // set matrices for regular objects (frustum culled)
 
     renderList = scene.__webglObjects;
     let hasvolumetric = false;
+    let hasTransparent = false;
     let hasAO = this._AOEnabled;
     let lastMatrixObject = null;
     for (i = 0, il = renderList.length; i < il; i++) {
@@ -930,11 +1053,34 @@ export class Renderer {
         this.unrollBufferMaterial(webglObject);
         webglObject.render = true;
         if (webglObject.volumetric) hasvolumetric = true;
+        if (weightedRequested && webglObject.transparent?.visible) hasTransparent = true;
         if (webglObject.hasAO) hasAO = true;
       }
     }
 
     hasAO = hasAO && this.canRenderAmbientOcclusion();
+    if (weightedRequested) {
+      const supported = !this.isWebGL1() && this._extColorBufferFloat && this._fb && this._screenshader && !this._oitUnavailable;
+      // Preserve premultiplied presentation even if weighted targets are unavailable.
+      const presentation = !this.isWebGL1() && this._fb && this._screenshader && this.prepareWeightedPresentation();
+      this.setFrameBuffer();
+      this._premultipliedScene = !!presentation;
+      this._effectiveTransparencyMode = supported && presentation ? this._transparencyMode : 'single';
+      if (hasTransparent && this._effectiveTransparencyMode !== 'single') {
+        // Exact needs only the peel targets. Allocate weighted targets lazily
+        // if peeling is unavailable or the user switches modes.
+        if (this._transparencyMode !== 'exact' && !this.prepareWeightedTransparency()) {
+          this._effectiveTransparencyMode = 'single';
+        } else if (usesDepthPeeling(this._transparencyMode) && !this.prepareHybridTransparency()) {
+          this.fallbackHybridTransparency();
+        }
+      }
+      if (this._effectiveTransparencyMode === 'single') this.warnWeightedFallback();
+      const scale = this._premultipliedScene ? this._clearAlpha : 1;
+      this._gl.clearColor(this._clearColor.r * scale, this._clearColor.g * scale,
+        this._clearColor.b * scale, this._clearAlpha);
+      this.clear(true, true, true);
+    }
 
     // set matrices for immediate objects
 
@@ -952,14 +1098,33 @@ export class Renderer {
       this.clearShading();
     }
 
+    if (this._effectiveTransparencyMode !== 'single' && hasTransparent) {
+      // Animated atom alpha can reach 1 while its material remains transparent.
+      // Elect opaque samples before sprites and OIT, so rear layers cannot tint them.
+      this._weightedPass = 2;
+      this.renderObjects(scene.__webglObjects, true, 'transparentOpaque', camera, lights, fog, false);
+      if (usesDepthPeeling(this._effectiveTransparencyMode) && this._hybridUnavailable) {
+        this.fallbackHybridTransparency();
+        if (this.getEffectiveTransparencyMode() === 'weighted') {
+          this.renderObjects(scene.__webglObjects, true, 'transparentOpaque', camera, lights, fog, false);
+        }
+      }
+      if (this._oitUnavailable) this.fallbackWeightedTransparency();
+    }
+
     // Render embedded labels (sprites)
     this.renderSprites(scene, camera, false);
 
-    // prime depth buffer with transparent objects
-    this.renderObjects(scene.__webglObjects, true, "transparentDepth", camera, lights, fog, true);
-
-    // transparent pass (back-to-front order)
-    this.renderObjects(scene.__webglObjects, false, "transparent", camera, lights, fog, true);
+    if (hasTransparent && usesDepthPeeling(this._effectiveTransparencyMode)) {
+      this.renderHybridTransparency(scene, camera, lights, fog);
+    }
+    // Exact has already composited all layers. Hybrid still has a weighted
+    // remainder. A failed peel leaves the original scene intact for replay.
+    if (this._effectiveTransparencyMode === 'single') {
+      this.renderSingleTransparency(scene, camera, lights, fog);
+    } else if (hasTransparent && this._effectiveTransparencyMode !== 'exact') {
+      this.renderWeightedTransparency(scene, camera, lights, fog);
+    }
 
     //volumetric is separate
     if (hasvolumetric && this._fb && this._screenshader) {
@@ -976,12 +1141,25 @@ export class Renderer {
         camera, lights, fog, true);
     }
 
+    // Weighted requests compose every layer in premultiplied space. Include front
+    // labels here, then unpremultiply once after antialiasing for the canvas.
+    // Keep this flag even if a geometry shader forced a mid-frame fallback.
+    if (this._premultipliedScene) {
+      this.renderSprites(scene, camera, true);
+      this.setBlending(false);
+    }
     this.renderFrameBuffertoScreen();
     this.setDepthTest(true);
     this.setDepthWrite(true);
+    if (this._premultipliedScene) {
+      // Grid viewers share a context. Another viewer's floating labels can change
+      // these states before our next frame, so do not retain the presentation cache.
+      this._oldDepthTest = -1;
+      this._oldDepthWrite = -1;
+    }
 
     // Render floating labels (sprites)
-    this.renderSprites(scene, camera, true);
+    if (!this._premultipliedScene) this.renderSprites(scene, camera, true);
 
     //if using offscreen render, copy final image
     if (this._bitmap) {
@@ -989,6 +1167,503 @@ export class Renderer {
       this._bitmap.transferFromImageBitmap(bitmap);
       bitmap.close();
     }
+  }
+
+  private renderSingleTransparency(scene, camera, lights, fog) {
+    if (this._transparencyMode !== 'single') {
+      // Capability or shader failure can occur after materials are classified.
+      // Build legacy depth primes only on fallback, keeping successful OIT lean.
+      for (const entry of scene.__webglObjects) {
+        const material = entry.transparent;
+        if (entry.render && material?.visible && !entry.transparentDepth &&
+          !material.wireframe && !entry.object.geometry?.alpha) {
+          entry.transparentDepth = material.clone();
+          entry.transparentDepth.opacity = 0;
+        }
+      }
+    }
+    this.renderObjects(scene.__webglObjects, true, 'transparentDepth', camera, lights, fog, true);
+    this.renderObjects(scene.__webglObjects, false, 'transparent', camera, lights, fog, true);
+  }
+
+  private warnWeightedFallback() {
+    if (this._oitFallbackWarned) return;
+    const reason = this._oitFailureReason || (this.isWebGL1() ? 'WebGL 2 is unavailable' :
+      !this._extColorBufferFloat ? 'EXT_color_buffer_float is unavailable' :
+      'weighted framebuffer or presentation is unavailable');
+    console.warn('3Dmol: ' + this._transparencyMode + ' transparency unavailable (' + reason + '); falling back to single-layer transparency.');
+    this._oitFallbackWarned = true;
+  }
+
+  private fallbackWeightedTransparency() {
+    this._gl.bindFramebuffer(this._gl.FRAMEBUFFER, this._fb);
+    this.releaseHybridTransparency();
+    this.releaseWeightedTransparency();
+    this._effectiveTransparencyMode = 'single';
+    this.warnWeightedFallback();
+    const scale = this._premultipliedScene ? this._clearAlpha : 1;
+    this._gl.clearColor(this._clearColor.r * scale, this._clearColor.g * scale,
+      this._clearColor.b * scale, this._clearAlpha);
+  }
+
+  private prepareWeightedPresentation(): boolean {
+    if (this._oitPresentationUnavailable) return false;
+    if (this._oitScreenProgram) return true;
+    const screen = this._antialias ? ShaderLib.screenaa : ShaderLib.screen;
+    const fragment = screen.fragmentShader.replace(/void\s+main\s*\(\s*(?:void\s*)?\)/,
+      'void weightedScreenMain()') + `
+void main() {
+    weightedScreenMain();
+    gl_FragColor.rgb = gl_FragColor.a > 0.0 ? gl_FragColor.rgb / gl_FragColor.a : vec3(0.0);
+}`;
+    this._oitScreenProgram = this.buildProgram(fragment, screen.vertexShader, screen.uniforms, {});
+    if (!this._oitScreenProgram) {
+      this._oitPresentationUnavailable = true;
+      this._oitUnavailable = true;
+      this._oitFailureReason = 'weighted presentation shader compilation/linking failed';
+      return false;
+    }
+    this._oitScreenVertexPosition = this._gl.getAttribLocation(this._oitScreenProgram, 'vertexPosition');
+    return true;
+  }
+
+  private releaseWeightedTransparency() {
+    if (this._gl) {
+      for (const texture of [this._oitAccumTexture, this._oitRevealTexture, this._oitCompositeTexture]) {
+        if (texture) this._gl.deleteTexture(texture);
+      }
+      if (this._oitFramebuffer) this._gl.deleteFramebuffer(this._oitFramebuffer);
+      if (this._oitCompositeProgram) this.deallocateMaterial({ program: this._oitCompositeProgram });
+    }
+    this._oitAccumTexture = this._oitRevealTexture = this._oitCompositeTexture = null;
+    this._oitFramebuffer = this._oitCompositeProgram = null;
+    this._oitVertexPosition = -1;
+    this._oitWidth = this._oitHeight = -1;
+  }
+
+  private prepareWeightedTransparency(): boolean {
+    // RGBA16F blending requires EXT_color_buffer_float, but not EXT_float_blend
+    // (the latter is needed only for 32-bit floating point attachments).
+    if (this._oitUnavailable || this.isWebGL1() || !this._extColorBufferFloat ||
+      !this._fb || !this._screenshader) return false;
+    const gl = this._gl as WebGL2RenderingContext;
+    const width = this._viewportWidth, height = this._viewportHeight;
+    if (width <= 0 || height <= 0) return false;
+    if (this._oitFramebuffer && width === this._oitWidth && height === this._oitHeight) return true;
+
+    let ready = false;
+    try {
+      if (!this._oitCompositeProgram) {
+        this._oitCompositeProgram = this.buildProgram(weightedCompositeFragment,
+          ShaderLib.screen.vertexShader, { accumulation: {}, revealage: {}, sceneColor: {} }, {});
+        if (!this._oitCompositeProgram) {
+          this._oitFailureReason = 'weighted composite shader compilation/linking failed';
+          return false;
+        }
+        this._oitVertexPosition = gl.getAttribLocation(this._oitCompositeProgram, 'vertexPosition');
+      }
+      this._oitFramebuffer ||= gl.createFramebuffer();
+      this._oitAccumTexture ||= gl.createTexture();
+      this._oitRevealTexture ||= gl.createTexture();
+      this._oitCompositeTexture ||= gl.createTexture();
+      if (!this._oitFramebuffer || !this._oitAccumTexture || !this._oitRevealTexture || !this._oitCompositeTexture) {
+        this._oitFailureReason = 'weighted framebuffer/texture allocation failed';
+        return false;
+      }
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this._oitFramebuffer);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this._depthTexture, 0);
+      gl.activeTexture(gl.TEXTURE0);
+      for (const texture of [this._oitAccumTexture, this._oitRevealTexture, this._oitCompositeTexture]) {
+        const accumulation = texture === this._oitAccumTexture;
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, accumulation ? gl.RGBA16F : gl.RGBA8,
+          width, height, 0, gl.RGBA, accumulation ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
+        // The resolved scene swaps with _targetTexture, whose linear filtering
+        // is required by antialiasing. Both scene targets must use the same filter.
+        const filter = texture === this._oitCompositeTexture ? gl.LINEAR : gl.NEAREST;
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          this._oitFailureReason = 'weighted framebuffer is incomplete';
+          return false;
+        }
+      }
+      this._oitWidth = width;
+      this._oitHeight = height;
+      ready = true;
+      return true;
+    } catch {
+      this._oitFailureReason = 'weighted target initialization failed';
+      return false;
+    } finally {
+      // Allocation failure is recoverable. Keep rendering with single-layer blending,
+      // and retry only on an explicit mode request or renderer/context recreation.
+      if (!ready) {
+        this.releaseWeightedTransparency();
+        this._oitUnavailable = true;
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this._fb);
+    }
+  }
+
+  private warnHybridFallback() {
+    if (this._hybridFallbackWarned) return;
+    console.warn('3Dmol: ' + this._transparencyMode + ' transparency unavailable (' +
+      (this._hybridFailureReason || 'peeling targets are unavailable') +
+      '); falling back to weighted transparency.');
+    this._hybridFallbackWarned = true;
+  }
+
+  private releaseHybridTransparency() {
+    if (this._gl) {
+      for (const texture of [...this._hybridColorTextures, ...this._hybridDepthTextures]) {
+        if (texture) this._gl.deleteTexture(texture);
+      }
+      if (this._hybridFramebuffer) this._gl.deleteFramebuffer(this._hybridFramebuffer);
+      if (this._hybridCompositeProgram) this.deallocateMaterial({ program: this._hybridCompositeProgram });
+      if (this._hybridAccumProgram) this.deallocateMaterial({ program: this._hybridAccumProgram });
+      if (this._exactReductionProgram) this.deallocateMaterial({ program: this._exactReductionProgram });
+      if (this._exactReductionTexture) this._gl.deleteTexture(this._exactReductionTexture);
+    }
+    this._hybridColorTextures = [];
+    this._hybridDepthTextures = [];
+    this._hybridFramebuffer = this._hybridCompositeProgram = null;
+    this._hybridAccumProgram = null;
+    this._hybridVertexPosition = -1;
+    this._hybridAccumVertexPosition = -1;
+    this._exactReductionTexture = this._exactReductionProgram = null;
+    this._exactReductionVertexPosition = -1;
+    this._hybridWidth = this._hybridHeight = -1;
+  }
+
+  private fallbackHybridTransparency() {
+    this._gl.bindFramebuffer(this._gl.FRAMEBUFFER, this._fb);
+    this.releaseHybridTransparency();
+    if (!this.prepareWeightedTransparency()) {
+      this.fallbackWeightedTransparency();
+      return;
+    }
+    this._effectiveTransparencyMode = 'weighted';
+    this.warnHybridFallback();
+  }
+
+  private prepareHybridTransparency(): boolean {
+    if (this._hybridUnavailable) return false;
+    const gl = this._gl as WebGL2RenderingContext;
+    // Grid viewport dimensions can be fractional. Match the integer dimensions
+    // passed to WebGL before computing the reduced image size.
+    const width = Math.floor(this._viewportWidth), height = Math.floor(this._viewportHeight);
+    if (width <= 0 || height <= 0) return false;
+    const exact = this._transparencyMode === 'exact';
+    const resize = width !== this._hybridWidth || height !== this._hybridHeight;
+    if (!resize && (exact ? this._exactReductionTexture : this._hybridCompositeProgram)) return true;
+    let ready = false;
+    try {
+      if (!exact && !this._hybridCompositeProgram) {
+        this._hybridCompositeProgram = this.buildProgram('\n#define HYBRID 1\n' + weightedCompositeFragment,
+          ShaderLib.screen.vertexShader, { accumulation: {}, revealage: {}, sceneColor: {},
+            hybridFrontColor: {} }, {});
+        if (!this._hybridCompositeProgram) {
+          this._hybridFailureReason = 'hybrid composite shader compilation/linking failed';
+          return false;
+        }
+        this._hybridVertexPosition = gl.getAttribLocation(this._hybridCompositeProgram, 'vertexPosition');
+      }
+      if (exact && !this._exactReductionProgram) {
+        this._exactReductionProgram = this.buildProgram(
+          '\n#define REDUCTION_SIZE ' + REDUCTION_SIZE + '\n' + exactReduceFragment,
+          ShaderLib.screen.vertexShader, { fragmentCounts: {}, sourceSize: {} }, {});
+        if (!this._exactReductionProgram) {
+          this._hybridFailureReason = 'fragment count reduction shader compilation/linking failed';
+          return false;
+        }
+        this._exactReductionVertexPosition = gl.getAttribLocation(this._exactReductionProgram, 'vertexPosition');
+      }
+      if (!this._hybridAccumProgram) {
+        this._hybridAccumProgram = this.buildProgram(hybridAccumulateFragment,
+          ShaderLib.screen.vertexShader, { hybridPeelColor: {} }, {});
+        if (!this._hybridAccumProgram) {
+          this._hybridFailureReason = 'peel accumulation shader compilation/linking failed';
+          return false;
+        }
+        this._hybridAccumVertexPosition = gl.getAttribLocation(this._hybridAccumProgram, 'vertexPosition');
+      }
+      this._hybridFramebuffer ||= gl.createFramebuffer();
+      if (!this._hybridFramebuffer) {
+        this._hybridFailureReason = 'peeling framebuffer allocation failed';
+        return false;
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this._hybridFramebuffer);
+      gl.activeTexture(gl.TEXTURE0);
+      for (let layer = 0; resize && layer < 2; layer++) {
+        this._hybridColorTextures[layer] ||= gl.createTexture();
+        this._hybridDepthTextures[layer] ||= gl.createTexture();
+        const color = this._hybridColorTextures[layer], depth = this._hybridDepthTextures[layer];
+        if (!color || !depth) {
+          this._hybridFailureReason = 'peeling texture allocation failed';
+          return false;
+        }
+        gl.bindTexture(gl.TEXTURE_2D, color);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        this.resizeDepthTexture(depth, width, height);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, color, 0);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          this._hybridFailureReason = 'peeling framebuffer is incomplete';
+          return false;
+        }
+      }
+      if ((exact && !this._exactReductionTexture) || (resize && this._exactReductionTexture)) {
+        this._exactReductionTexture ||= gl.createTexture();
+        if (!this._exactReductionTexture) {
+          this._hybridFailureReason = 'fragment count texture allocation failed';
+          return false;
+        }
+        gl.bindTexture(gl.TEXTURE_2D, this._exactReductionTexture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, Math.ceil(width / REDUCTION_SIZE),
+          Math.ceil(height / REDUCTION_SIZE), 0, gl.RED, gl.HALF_FLOAT, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, null, 0);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this._exactReductionTexture, 0);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          this._hybridFailureReason = 'fragment count framebuffer is incomplete';
+          return false;
+        }
+      }
+      this._hybridWidth = width;
+      this._hybridHeight = height;
+      ready = true;
+      return true;
+    } catch {
+      this._hybridFailureReason = 'peeling target initialization failed';
+      return false;
+    } finally {
+      if (!ready) {
+        this.releaseHybridTransparency();
+        this._hybridUnavailable = true;
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this._fb);
+    }
+  }
+
+  // Count every visible, fractional-alpha fragment, using the same opaque and
+  // previous-depth comparisons as a peel. No depth attachment or depth writes
+  // here: overlapping fragments must all add one, regardless of draw order.
+  private countTransparentLayers(scene, camera, lights, fog): number {
+    const gl = this._gl;
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this._hybridColorTextures[0], 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, null, 0);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    this.setDepthWrite(false);
+    gl.enable(gl.BLEND);
+    gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    this._weightedPass = this._hybridLayer === 0 ? 5 : 6;
+    this.renderObjects(scene.__webglObjects, false, 'transparent', camera, lights, fog, true);
+    if (this._hybridUnavailable) return 0;
+
+    // Alternate the peel color with a much smaller scratch image. The front
+    // accumulator and both depth buffers survive a recount after saturation.
+    const program = this._exactReductionProgram;
+    this.setBlending(false);
+    this.preparePeelQuad(program, this._exactReductionVertexPosition);
+    gl.uniform1i(program.uniforms.fragmentCounts, 0);
+    let source = this._hybridColorTextures[0];
+    let width = this._hybridWidth, height = this._hybridHeight;
+    while (width > 1 || height > 1) {
+      const dest = source === this._hybridColorTextures[0] ? this._exactReductionTexture : this._hybridColorTextures[0];
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, dest, 0);
+      gl.bindTexture(gl.TEXTURE_2D, source);
+      gl.uniform2i(program.uniforms.sourceSize, width, height);
+      width = Math.ceil(width / REDUCTION_SIZE);
+      height = Math.ceil(height / REDUCTION_SIZE);
+      gl.viewport(0, 0, width, height);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      source = dest;
+    }
+    gl.viewport(0, 0, this._hybridWidth, this._hybridHeight);
+
+    // One synchronization per ordinary frame, never one per layer. An invalid
+    // read must trigger fallback rather than being mistaken for an empty scene.
+    const pixel = this._exactCount ||= new Float32Array(4);
+    pixel[0] = NaN;
+    try {
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, pixel);
+    } catch {
+      pixel[0] = NaN;
+    }
+    if (!Number.isInteger(pixel[0]) || pixel[0] < 0) {
+      this._hybridUnavailable = true;
+      this._hybridFailureReason = 'fragment count readback failed';
+      return 0;
+    }
+    return Math.min(pixel[0], EXACT_COUNT_LIMIT);
+  }
+
+  private renderHybridTransparency(scene, camera, lights, fog) {
+    const gl = this._gl;
+    const exact = this._effectiveTransparencyMode === 'exact';
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this._hybridFramebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this._hybridColorTextures[1], 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, null, 0);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    this._hybridLayer = 0;
+    let count: number;
+    do {
+      count = exact ? this.countTransparentLayers(scene, camera, lights, fog) : this._depthPeelLayers;
+      for (let i = 0; i < count; i++, this._hybridLayer++) {
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this._hybridColorTextures[0], 0);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this._hybridDepthTextures[this._hybridLayer % 2], 0);
+        this.setDepthWrite(true);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clearDepth(1);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        this._weightedPass = this._hybridLayer === 0 ? 3 : 4;
+        this.renderObjects(scene.__webglObjects, false, 'transparent', camera, lights, fog, false);
+        if (this._hybridUnavailable) break;
+        this.accumulateHybridLayer();
+      }
+    } while (exact && !this._hybridUnavailable && count === EXACT_COUNT_LIMIT);
+
+    if (this._hybridUnavailable) {
+      this.fallbackHybridTransparency();
+    } else if (exact) {
+      // Composite the premultiplied front directly over the untouched scene.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this._fb);
+      if (this._hybridLayer > 0) {
+        // A final zero-count reduction after a full batch disabled blending.
+        gl.enable(gl.BLEND);
+        gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        this.drawPeelColor(this._hybridColorTextures[1]);
+        this.setBlending(false);
+      }
+      gl.clearColor(this._clearColor.r * this._clearAlpha, this._clearColor.g * this._clearAlpha,
+        this._clearColor.b * this._clearAlpha, this._clearAlpha);
+    }
+  }
+
+  private accumulateHybridLayer() {
+    const gl = this._gl;
+    // Only the completed peel is sampled; the destination accumulator is never
+    // bound to a sampler. Under-blending composites in front-to-back order.
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this._hybridColorTextures[1], 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, null, 0);
+    gl.enable(gl.BLEND);
+    gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+    gl.blendFunc(gl.ONE_MINUS_DST_ALPHA, gl.ONE);
+    this.drawPeelColor(this._hybridColorTextures[0]);
+  }
+
+  private drawPeelColor(texture: WebGLTexture) {
+    const gl = this._gl;
+    this.preparePeelQuad(this._hybridAccumProgram, this._hybridAccumVertexPosition);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.uniform1i(this._hybridAccumProgram.uniforms.hybridPeelColor, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }
+
+  private preparePeelQuad(program, vertexPosition: number) {
+    const gl = this._gl;
+    this.setDepthTest(false);
+    this.setDepthWrite(false);
+    gl.disable(gl.CULL_FACE);
+    this._oldDoubleSided = this._oldFlipSided = -1;
+    gl.useProgram(program);
+    this._currentProgram = program;
+    gl.activeTexture(gl.TEXTURE0);
+    this.disableAttributes();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._screenQuadVBO);
+    this.enableAttribute(vertexPosition);
+    gl.vertexAttribPointer(vertexPosition, 2, gl.FLOAT, false, 0, 0);
+    this._currentGeometryGroupHash = null;
+    this._currentMaterialId = -1;
+  }
+
+  private renderWeightedTransparency(scene, camera, lights, fog) {
+    const gl = this._gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this._oitFramebuffer);
+    // The existing opaque depth remains attached, tested, and never cleared or
+    // written by these two passes. All transparent layers can contribute.
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this._depthTexture, 0);
+    this.setDepthWrite(false);
+    for (this._weightedPass = 0; this._weightedPass < 2; this._weightedPass++) {
+      const accumulation = this._weightedPass === 0;
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D,
+        accumulation ? this._oitAccumTexture : this._oitRevealTexture, 0);
+      const clear = accumulation ? 0 : 1;
+      gl.clearColor(clear, clear, clear, clear);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.BLEND);
+      gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+      gl.blendFunc(accumulation ? gl.ONE : gl.ZERO, accumulation ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+      this.renderObjects(scene.__webglObjects, false, 'transparent', camera, lights, fog, true);
+      if (this._effectiveTransparencyMode === 'hybrid' && this._hybridUnavailable) {
+        this.fallbackHybridTransparency();
+        this.renderWeightedTransparency(scene, camera, lights, fog);
+        return;
+      }
+      if (this._oitUnavailable) {
+        // A failed geometry variant must not silently remove layers. The scene
+        // color/depth have not changed yet, so discard the partial sums and retry
+        // all transparent geometry with single-layer blending.
+        this.fallbackWeightedTransparency();
+        this.renderSingleTransparency(scene, camera, lights, fog);
+        return;
+      }
+    }
+
+    // Resolve into a spare texture: sampling the scene while writing its own
+    // attachment would be framebuffer feedback. Swap targets after the draw.
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this._oitCompositeTexture, 0);
+    this.setBlending(false);
+    this.setDepthTest(false);
+    this.setDepthWrite(false);
+    gl.disable(gl.CULL_FACE);
+    this._oldDoubleSided = this._oldFlipSided = -1;
+    const hybrid = this._effectiveTransparencyMode === 'hybrid';
+    const program = hybrid ? this._hybridCompositeProgram : this._oitCompositeProgram;
+    const vertexPosition = hybrid ? this._hybridVertexPosition : this._oitVertexPosition;
+    gl.useProgram(program);
+    this._currentProgram = program;
+    const textures = [this._oitAccumTexture, this._oitRevealTexture, this._targetTexture];
+    const samplers = ['accumulation', 'revealage', 'sceneColor'];
+    if (hybrid) {
+      textures.push(this._hybridColorTextures[1]);
+      samplers.push('hybridFrontColor');
+    }
+    for (let i = 0; i < textures.length; i++) {
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(gl.TEXTURE_2D, textures[i]);
+      gl.uniform1i(program.uniforms[samplers[i]], i);
+    }
+    this.disableAttributes();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._screenQuadVBO);
+    this.enableAttribute(vertexPosition);
+    gl.vertexAttribPointer(vertexPosition, 2, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    this._currentGeometryGroupHash = null;
+    this._currentMaterialId = -1;
+
+    const previousTarget = this._targetTexture;
+    this._targetTexture = this._oitCompositeTexture;
+    this._oitCompositeTexture = previousTarget;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this._fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this._targetTexture, 0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.clearColor(this._clearColor.r * this._clearAlpha, this._clearColor.g * this._clearAlpha,
+      this._clearColor.b * this._clearAlpha, this._clearAlpha);
   }
 
 
@@ -1184,8 +1859,10 @@ export class Renderer {
     this._gl.cullFace(this._gl.BACK);
 
     // set screen shader and use it
-    this._gl.useProgram(this._screenshader);
-    this._currentProgram = this._screenshader;
+    const screenProgram = this._premultipliedScene ? this._oitScreenProgram : this._screenshader;
+    const vertexPosition = this._premultipliedScene ? this._oitScreenVertexPosition : this._vertexattribpos;
+    this._gl.useProgram(screenProgram);
+    this._currentProgram = screenProgram;
     // disable depth test
     this.setDepthTest(-1);
     this.setDepthWrite(-1);
@@ -1193,8 +1870,8 @@ export class Renderer {
     // bind vertexarray buffer and texture
     this.disableAttributes();
     this._gl.bindBuffer(this._gl.ARRAY_BUFFER, this._screenQuadVBO);
-    this._gl.enableVertexAttribArray(this._vertexattribpos);
-    this._gl.vertexAttribPointer(this._vertexattribpos, 2, this._gl.FLOAT, false, 0, 0);
+    this._gl.enableVertexAttribArray(vertexPosition);
+    this._gl.vertexAttribPointer(vertexPosition, 2, this._gl.FLOAT, false, 0, 0);
 
     this._gl.activeTexture(this._gl.TEXTURE0);
     this._gl.bindTexture(this._gl.TEXTURE_2D, this._targetTexture);
@@ -1605,8 +2282,18 @@ export class Renderer {
         : "",
       parameters.shaded ? "#define SHADED 1" : "",
       parameters.wireframe ? "#define WIREFRAME 1" : "",
+      parameters.hybrid ? '#define HYBRID 1' : '',
+      parameters.weighted && parameters.fragdepth ? "#define IMPOSTER 1" : "",
+      parameters.weighted && parameters.linearOpacity ? "#define LINEAR_OPACITY 1" : "",
       prefix,
     ].join("\n");
+
+    if (parameters.weighted) {
+      // Wrap only this program variant. ShaderLib and material sources remain
+      // reusable when changing modes or sharing the WebGL context across viewers.
+      fragmentShader = fragmentShader.replace(/void\s+main\s*\(\s*(?:void\s*)?\)/,
+        "void transparencyMain()") + "\n" + weightedTransparencyFragment;
+    }
 
     var glFragmentShader = this.getShader(
       "fragment",
@@ -1656,6 +2343,8 @@ export class Renderer {
 
     // custom uniform vars
     for (u in uniforms) identifiers.push(u);
+    if (parameters.weighted) identifiers.push("transparencyPass");
+    if (parameters.hybrid) identifiers.push("hybridOpaqueDepth", "hybridPreviousDepth");
 
     for (i = 0; i < identifiers.length; i++) {
       var uniformVar = identifiers[i];
@@ -1696,7 +2385,9 @@ export class Renderer {
   }
 
   private setProgram(camera, lights, fog, material, object) {
-    if (material.needsUpdate) {
+    const weighted = this._effectiveTransparencyMode !== 'single' && material.transparent && !material.volumetric;
+    const hybrid = usesDepthPeeling(this._effectiveTransparencyMode) && weighted;
+    if (material.needsUpdate || !!material.__webglWeighted !== !!weighted || !!material.__webglHybrid !== !!hybrid) {
       if (material.program) this.deallocateMaterial(material);
 
       this.initMaterial(material, lights, fog, object);
@@ -1717,6 +2408,25 @@ export class Renderer {
       this._currentProgram = program;
 
       refreshMaterial = true;
+    }
+
+    if (weighted && p_uniforms.transparencyPass != null) {
+      this._gl.uniform1f(p_uniforms.transparencyPass, this._weightedPass);
+    }
+    if (hybrid) {
+      // Never bind an attached depth texture as a sampler, even when the current
+      // shader branch does not read it. WebGL rejects framebuffer feedback.
+      const peeling = this._weightedPass >= 3;
+      const previous = peeling ? (this._hybridLayer === 0 ? this._depthTexture :
+        this._hybridDepthTextures[(this._hybridLayer - 1) % 2]) :
+        this._hybridDepthTextures[(this._depthPeelLayers - 1) % 2];
+      this._gl.activeTexture(this._gl.TEXTURE0);
+      this._gl.bindTexture(this._gl.TEXTURE_2D, peeling ? this._depthTexture : this._hybridDepthTextures[0]);
+      this._gl.uniform1i(p_uniforms.hybridOpaqueDepth, 0);
+      this._gl.activeTexture(this._gl.TEXTURE1);
+      this._gl.bindTexture(this._gl.TEXTURE_2D, previous);
+      this._gl.uniform1i(p_uniforms.hybridPreviousDepth, 1);
+      this._gl.activeTexture(this._gl.TEXTURE0);
     }
 
     if (material.id != this._currentMaterialId) {
@@ -2100,12 +2810,16 @@ export class Renderer {
     } else if (material.transparent) {
       globject.opaque = null;
       globject.volumetric = null;
-      globject.transparent = material;
+      // Invisible source materials must not prime depth and hide other layers.
+      // The opacity-zero depth-prime clones created below are not classified here.
+      // Per-vertex alpha materials retain opacity 1 and still reach the shader.
+      globject.transparent = material.opacity === 0 ? null : material;
+      if (!globject.transparent) return;
       // SORTED TRANSLUCENT PATH (issue #166): geometry carrying per-vertex alpha skips the
       // depth-prime. The prime elects one translucent layer per pixel -- correct for a
       // translucent SURFACE, but per-atom translucency needs LAYERS to accumulate, so these
       // meshes get back-to-front quad sorting in renderBuffer instead (see sortAlphaQuads).
-      if (!material.wireframe && !object.geometry?.alpha) {
+      if (this._transparencyMode === 'single' && !material.wireframe && !object.geometry?.alpha) {
         let blankMaterial = material.clone();
         blankMaterial.opacity = 0.0;
         globject.transparentDepth = blankMaterial;
@@ -2161,6 +2875,7 @@ export class Renderer {
   // nothing else. Same length guarantee as setPositionBuffersOnly -- opacity changes never add
   // or remove vertices -- so bufferSubData fits the allocation bufferData made.
   private setAlphaBufferOnly(geometryGroup): boolean {
+    this._weightedAlphaMax?.delete(geometryGroup);
     if (!geometryGroup.alphaArray) return false;
     if (geometryGroup.__webglAlphaBuffer === undefined || geometryGroup.__webglAlphaBuffer === null) return false;
     this._gl.bindBuffer(this._gl.ARRAY_BUFFER, geometryGroup.__webglAlphaBuffer);
@@ -2218,6 +2933,7 @@ export class Renderer {
     ) {
       this._gl.bindBuffer(this._gl.ARRAY_BUFFER, geometryGroup.__webglAlphaBuffer);
       this._gl.bufferData(this._gl.ARRAY_BUFFER, geometryGroup.alphaArray, hint);
+      this._weightedAlphaMax?.delete(geometryGroup);
     }
 
     // face (index) buffers
@@ -2459,6 +3175,24 @@ export class Renderer {
     this._gl.clearColor(this._clearColor.r, this._clearColor.g, this._clearColor.b, this._clearAlpha);
   }
 
+  private hasOpaqueTransparencySamples(object, buffer, material): boolean {
+    const alpha = object.geometry?.alpha && buffer.alphaArray;
+    if (!alpha) return material.opacity >= 1;
+    // Only weighted mode consults this cache. Alpha uploads invalidate it, so a
+    // static translucent mesh pays neither a repeated CPU scan nor an extra draw.
+    const cache = this._weightedAlphaMax ||= new WeakMap();
+    let entry = cache.get(buffer);
+    if (!entry || entry.array !== alpha) {
+      let max = 0;
+      for (let i = 0, n = Math.min(buffer.vertices, alpha.length); i < n; i++) {
+        if (alpha[i] > max) max = alpha[i];
+      }
+      entry = { array: alpha, max };
+      cache.set(buffer, entry);
+    }
+    return entry.max * material.opacity >= 1;
+  }
+
   // rendering
   private renderObjects(
     renderList,
@@ -2470,6 +3204,9 @@ export class Renderer {
     useBlending
   ) {
     var webglObject, object, buffer, material, start, end, delta;
+    const opaqueSamples = materialType === 'transparentOpaque';
+    const weighted = this._effectiveTransparencyMode !== 'single' && (materialType === 'transparent' || opaqueSamples);
+    const peeling = weighted && (this._weightedPass === 3 || this._weightedPass === 4);
 
     // Forward or backward render
 
@@ -2490,7 +3227,8 @@ export class Renderer {
       if (webglObject.render) {
         object = webglObject.object;
         buffer = webglObject.buffer;
-        material = webglObject[materialType];
+        material = webglObject[opaqueSamples ? 'transparent' : materialType];
+        if (opaqueSamples && (!material || !this.hasOpaqueTransparencySamples(object, buffer, material))) continue;
 
         //convert to AO if needed
         if ((webglObject.hasAO || this._AOEnabled) &&
@@ -2499,10 +3237,13 @@ export class Renderer {
         }
         if (!material) continue;
 
-        this.setBlending(useBlending);
+        // Weighted accumulation/revealage use pass-specific blend functions.
+        if (!weighted || opaqueSamples || peeling) this.setBlending(useBlending);
 
-        this.setDepthTest(material.depthTest);
-        this.setDepthWrite(material.depthWrite);
+        // Selecting a peel requires a depth test even for a custom material
+        // with depthTest off. WebGL otherwise skips writes to our private depth.
+        this.setDepthTest(peeling || material.depthTest);
+        this.setDepthWrite(opaqueSamples || peeling || (weighted ? false : material.depthWrite));
         this.setPolygonOffset(
           material.polygonOffset,
           material.polygonOffsetFactor,
@@ -2516,6 +3257,7 @@ export class Renderer {
         this.renderBuffer(camera, lights, fog, material, buffer, object);
 
         if ((this._outlineEnabled || material.outline) &&
+          !weighted &&
           !material.wireframe &&
           material.shaderID !== "basic" &&
           material.opacity !== 0.0 &&
@@ -2557,6 +3299,9 @@ export class Renderer {
     this._oldFlipSided = -1;
     this._lightsNeedUpdate = true;
 
+    // SpritePlugin enables blending but inherits its factors. OIT revealage uses
+    // ZERO, ONE_MINUS_SRC_ALPHA; labels must always restore source-over here.
+    if (this._transparencyMode !== 'single') this.setBlending(true);
     this.sprites.render(scene, camera, this._currentWidth, this._currentHeight, inFront);
 
     // Reset state a

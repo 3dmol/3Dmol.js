@@ -94,6 +94,36 @@ $(document).ready(function(){
     var beforeGlobals;
     var i=0;
     $('#gldiv').hide();
+    // Examples may resize or restyle this container (for example, viewer grids).
+    // Keep an empty template so every test starts with the original layout.
+    var containerTemplate = document.getElementById('gldiv').cloneNode(false);
+    var initialSyncSurface = $3Dmol.syncSurface;
+
+    function cleanupTest(viewers) {
+        var owned = new Set();
+        function collect(viewer) {
+            if (!viewer || owned.has(viewer)) return;
+            owned.add(viewer);
+            // Copy the grid before destroy() clears its panel entries.
+            var grid = viewer.getConfig && viewer.getConfig().viewers;
+            if (grid) grid.forEach(function(row) { row.forEach(collect); });
+            collect(viewer.glviewer1);
+            collect(viewer.glviewer2);
+        }
+        viewers.forEach(collect);
+        document.querySelectorAll('#gldiv canvas, .viewer_3Dmoljs canvas').forEach(function(canvas) {
+            collect(canvas._3dmol_viewer);
+        });
+        var cleanupErrors = [];
+        owned.forEach(function(viewer) {
+            try { if (viewer.destroy) viewer.destroy(); }
+            catch (error) { cleanupErrors.push(error); }
+        });
+        $('#gldiv').replaceWith(containerTemplate.cloneNode(false));
+        $('.viewer_3Dmoljs').remove();
+        $3Dmol.setSyncSurface(initialSyncSurface);
+        if (cleanupErrors.length) throw cleanupErrors[0];
+    }
 
 
     function imageFromWebGlCanvas(canvas) {
@@ -174,6 +204,22 @@ $(document).ready(function(){
         var afterGlobals;
         var nexti = i+1; //just in case exception happens after i increment
         var failed = false;
+        var finished = false;
+        var capturing = false;
+        var completedViewer;
+
+        function advance() {
+            if (finished) return;
+            finished = true;
+            try {
+                if (failed) GlobalTester.after(window);
+                cleanupTest([viewer, completedViewer]);
+            } catch (error) {
+                setError('Cleanup failed: ' + error);
+            } finally {
+                setTimeout(function() {runTest(nexti);}, 1); //let page update
+            }
+        }
 
         //create the table row
         var tableRow=createRow(key);
@@ -196,10 +242,10 @@ $(document).ready(function(){
         window.onerror = function(message, file, lineNumber) {
             message = String(message);
             if(message.startsWith("ResizeObserver")) return true;
-            if(failed) return true;
+            if(failed || finished) return true;
             failed = true;
             setError(message);
-            setTimeout(function() {runTest(nexti);}, 1); //let page update  
+            advance();
             return true; 
           };
         window.onunhandledrejection = function(event) {
@@ -208,9 +254,11 @@ $(document).ready(function(){
         };
           
         system[key](viewer,function(viewer){
-            if(failed) return;
-            waitfor(function() { return viewer.surfacesFinished() && !viewer.isAnimated() } , true , 1000 , 0 , "" , function(){
-                if(failed) return;
+            if(failed || finished || capturing) return;
+            capturing = true;
+            completedViewer = viewer;
+            waitfor(function() { return failed || finished || (viewer.surfacesFinished() && !viewer.isAnimated()) } , true , 1000 , 0 , "" , function(){
+                if(failed || finished) return;
                 var after=Date.now();
                 //gets the canvas
                 viewer.render();
@@ -233,7 +281,7 @@ $(document).ready(function(){
                 var differ=0;
 
                 var diff = resemble(canvasImageData).compareTo("../glcheck/reference-images/tests-glcheck-render-tests-"+key+".html.png").set3DmolTolerances().scaleToSameSize().onComplete(function(data){
-                    if(failed) return;
+                    if(failed || finished) return;
                     //scaletosamesize is necessary for retina displays
                     if(data.error) {
                         throw data.error; //probably need to create an image file
@@ -254,12 +302,7 @@ $(document).ready(function(){
                         tableRow.find(".label").css('backgroundColor',"green");
                     }
                     
-                    //remove possible div
-                    $(".viewer_3Dmoljs").remove();
-                    //remove canvas
-                    $(canvas).remove();
-                    
-                    setTimeout(function() {runTest(nexti);}, 1); //let page update             
+                    advance();
                 }); //end onComplete
             });
             
@@ -269,7 +312,8 @@ $(document).ready(function(){
     
     //initialize a viewer since jquery adds some event handling stuff to the window
     //that we don't want to caught by the global tester
-    $3Dmol.createViewer($("#gldiv"));    
+    var warmupViewer = $3Dmol.createViewer($("#gldiv"));
+    cleanupTest([warmupViewer]);
     zip = new JSZip();
     GlobalTester.before(window);     
     

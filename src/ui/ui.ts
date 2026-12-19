@@ -121,6 +121,8 @@ export class UI {
     private readonly appearance = select([]);
     private readonly background = el('input');
     private readonly projection = select([['perspective', 'Perspective'], ['orthographic', 'Orthographic']]);
+    private readonly transparency = select([['single', 'Single layer'], ['weighted', 'Weighted blended'], ['hybrid', 'Hybrid'], ['exact', 'Exact']]);
+    private readonly depthPeelLayers = el('input');
     private readonly addSelectionButton: HTMLButtonElement;
     private readonly surfaceSelection = select([]);
     private readonly surfaceCalculation = select([['shown', 'Same as shown'], ['', 'All atoms']]);
@@ -315,6 +317,10 @@ export class UI {
         const view = this.state.getViewSettings();
         this.background.value = view.background;
         this.projection.value = view.projection;
+        this.transparency.value = view.transparencyMode;
+        this.depthPeelLayers.value = String(view.depthPeelLayers);
+        this.depthPeelLayers.disabled = view.transparencyMode !== 'hybrid';
+        this.depthPeelLayers.setCustomValidity('');
         this.trajectory.refresh();
         if (focusKey) {
             const control = Array.from(this.element.querySelectorAll<HTMLElement>('[data-focus]'))
@@ -1021,9 +1027,30 @@ export class UI {
         this.background.type = 'color';
         this.background.dataset.focus = 'view:background';
         this.projection.dataset.focus = 'view:projection';
+        this.transparency.dataset.focus = 'view:transparency';
+        this.depthPeelLayers.type = 'number';
+        this.depthPeelLayers.min = '1';
+        this.depthPeelLayers.step = '1';
+        this.depthPeelLayers.dataset.focus = 'view:depthPeelLayers';
         this.background.addEventListener('input', () => this.state.setViewSettings({ background: this.background.value }));
         this.projection.addEventListener('change', () => this.state.setViewSettings({ projection: this.projection.value as UIViewSettings['projection'] }));
+        this.transparency.addEventListener('change', () => this.state.setViewSettings({ transparencyMode: this.transparency.value as UIViewSettings['transparencyMode'] }));
+        this.depthPeelLayers.addEventListener('input', () => this.depthPeelLayers.setCustomValidity(''));
+        this.depthPeelLayers.addEventListener('change', () => {
+            const layers = this.depthPeelLayers.valueAsNumber;
+            if (!Number.isSafeInteger(layers) || layers < 1) {
+                this.depthPeelLayers.setCustomValidity('Enter a positive whole number.');
+                this.depthPeelLayers.reportValidity();
+                return;
+            }
+            this.depthPeelLayers.setCustomValidity('');
+            this.state.setViewSettings({ depthPeelLayers: layers });
+        });
         details.append(actions, field('Background', this.background), field('Projection', this.projection),
+            field('Transparency', this.transparency),
+            field('Depth peel layers', this.depthPeelLayers),
+            el('p', 'molui-muted', 'Hybrid peels the selected number of front layers and blends the rest by weight. Exact peels all layers automatically and can be slow.'),
+            el('p', 'molui-muted', 'If unavailable, Hybrid and Exact fall back to Weighted blended, then Single layer.'),
             el('p', 'molui-muted', 'Drag to rotate. Scroll or pinch to zoom. Shift-drag or use two fingers to move the molecule.'));
         return details;
     }
