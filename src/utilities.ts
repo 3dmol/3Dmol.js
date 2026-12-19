@@ -1,6 +1,7 @@
 //a collection of miscellaneous utility functions
 
 import { GLViewer } from "GLViewer";
+import { isBinaryFormat, structureFormat } from './parsers/formats';
 import { getGradient, Gradient, GradientType } from "./Gradient";
 import { VolumeData } from "./VolumeData";
 import { builtinColorSchemes, CC, elementColors, htmlColors, Color } from "./colors";
@@ -514,16 +515,16 @@ export function download(query, viewer: GLViewer, options, callback?) {
                 "/SDF?record_type=3d";
         } else if (query.substring(0, 4) == 'url:') {
             uri = query.substring(4);
-            type = uri;
+            type = structureFormat(uri);
         }
     }
 
     // Keep request/setup failures asynchronous and preserve the actual rejection.
     promise = Promise.resolve().then(function () {
-        return type == 'bcif' ? getbin(uri) : get(uri);
+        return isBinaryFormat(type) ? getbin(uri) : get(uri);
     }).then(handler);
 
-    if (type == 'bcif') {
+    if (type == 'bcif' && !query.startsWith('url:')) {
         promise = promise.catch(function () {
             //models.rcsb.org has rate limits and can fail, fallback to text
             pdbUri = options && options.pdbUri ? options.pdbUri : "https://files.rcsb.org/view/";
@@ -647,14 +648,14 @@ export function getElement(element): HTMLElement | null {
     return ret;
 }
 
-export function inflateString(str: string | ArrayBuffer, tostring: Boolean = true): (string | ArrayBuffer) {
+export function inflateString(str: string | ArrayBuffer | Uint8Array, tostring: Boolean = true): (string | ArrayBuffer) {
     let data: Data;
 
     if (typeof str === 'string') {
         const encoder = new TextEncoder();
         data = encoder.encode(str);
     } else {
-        data = new Uint8Array(str);
+        data = str instanceof Uint8Array ? str : new Uint8Array(str);
     }
 
     const inflatedData = inflate(data, {

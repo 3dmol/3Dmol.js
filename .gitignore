@@ -23,6 +23,7 @@ THOUGHTS
 /tests/jest/render.test.js
 # Generated transparency benchmark runs (keep the summary in the parent directory).
 /tests/perf/transparency-results/*/
+paper/talk/.ipynb_checkpoints
 
 #Ignoring Virtual Environments for the Active Learning Environment Project
 .env

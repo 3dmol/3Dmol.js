@@ -186,6 +186,16 @@ describe('standalone viewer URL API', () => {
         expect(parse('?url=molecule.sdf&style=stick').models[0].value).toBe('molecule.sdf');
     });
 
+    test('PSE URLs keep their styles and saved state unless the URL requests frames or styles', () => {
+        const saved = parse('?url=example.PSE.gz');
+        expect(saved.models[0]).toMatchObject({ format: 'pse.gz', frames: false });
+        expect(saved.selections).toEqual([]);
+        expect(parse(ViewerURL.serialize(saved, baseURL))).toEqual(saved);
+        const trajectory = parse('?url=download&type=pse&frames=true&style=stick');
+        expect(trajectory.models[0].frames).toBe(true);
+        expect(trajectory.selections[0].styles).toEqual([{ spec: { stick: {} } }]);
+    });
+
     test.each([['pdb', '1YCR'], ['cif', '1UBQ'], ['cid', '241'], ['mmtf', '1YCR']])('recognizes %s structure identifiers', (kind, value) => {
         expect(parse(`?${kind}=${value}`).models[0]).toMatchObject({ kind, value });
     });

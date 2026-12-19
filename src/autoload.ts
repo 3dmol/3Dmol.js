@@ -6,6 +6,7 @@ import { GLViewer, createViewer } from "./GLViewer";
 import { SurfaceType } from "./ProteinSurface4";
 import { get, getbin, makeFunction, specStringToObject } from "./utilities";
 import { CC } from "./colors";
+import { isBinaryFormat, isPSEFormat, structureFormat } from "./parsers/formats";
 
 export var autoinit = false;
 export var processing_autoinit = false;
@@ -72,11 +73,7 @@ export function autoload(viewer?: any, callback?: (arg0: any) => void) {
                 else
                     uri = viewerdiv.dataset.url;
                 datauri.push(uri);
-                type = uri.substring(uri.lastIndexOf('.') + 1);
-                if(type == 'gz') {
-                    let pos = uri.substring(0,uri.lastIndexOf('.')).lastIndexOf('.');
-                    type = uri.substring(pos+1);
-                }
+                type = structureFormat(uri);
                 datatypes.push(type);
 
                 var molName = uri.substring(uri.lastIndexOf('/') + 1, uri.lastIndexOf('.'));
@@ -95,7 +92,7 @@ export function autoload(viewer?: any, callback?: (arg0: any) => void) {
                 } else if (i.substring(0, 4) === "href" && (i !== "href")) {
                     uri = divdata[i];
                     datauri.push(uri);
-                    datatypes.push(uri.substring(uri.lastIndexOf('.') + 1));
+                    datatypes.push(structureFormat(uri));
                 } else if (i.substring(0, 3) === "cid" && (i !== "cid")) {
                     datauri.push("https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/" + divdata[i] + "/SDF?record_type=3d");
                     datatypes.push('sdf');
@@ -174,7 +171,7 @@ export function autoload(viewer?: any, callback?: (arg0: any) => void) {
                     UI.createSelectionAndStyle(select, style);
                 } else if (hasExplicitStyle) {
                     glviewer.setStyle(select, style);
-                } else {
+                } else if (!datatypes.some(isPSEFormat) && !isPSEFormat(viewerdiv.dataset.type || viewerdiv.dataset.datatype || '')) {
                     // Preserve styles embedded in molecular files.
                     glviewer.addStyle(select, style);
                 }
@@ -270,6 +267,10 @@ export function autoload(viewer?: any, callback?: (arg0: any) => void) {
             if (datauri.length != 0) {
                 //load multiple data elements in serial
                 let i = 0;
+                const load = (index: number) => {
+                    const format = viewerdiv.dataset.type || viewerdiv.dataset.datatype || datatypes[index];
+                    return isBinaryFormat(format) ? getbin(datauri[index]) : get(datauri[index]);
+                };
                 let process = ((viewerdiv, glviewer) => function (moldata: any) {
                     if (canceled(glviewer)) return;
                     //add moldata to viewer and load next model
@@ -284,7 +285,7 @@ export function autoload(viewer?: any, callback?: (arg0: any) => void) {
                     if (canceled(glviewer)) return;
                     i +=1;
                     if (i < datauri.length) {
-                        get(datauri[i]).then(process);
+                        load(i).then(process);
                     }
                     else {
                         // or finalize if this is the last model
@@ -301,11 +302,7 @@ export function autoload(viewer?: any, callback?: (arg0: any) => void) {
                     }
                 })(viewerdiv,glviewer);
 
-                if(type && type.endsWith('gz')) {
-                    getbin(datauri[0]).then(process);
-                } else {
-                    get(datauri[0]).then(process);
-                }
+                load(0).then(process);
             }
             else {
 

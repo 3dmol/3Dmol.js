@@ -24,7 +24,7 @@ import { AtomStyleSpec } from "GLModel";
   onemol?: boolean;
   /** Retain hydrogens in parsers that can strip them. Defaults to false for pdb/pdbqt, mmtf, and bcif, and true for sdf and mol2. Other parsers may always retain hydrogens. */
   keepH?: boolean;
-  /** used to define ChemDoodle styles ; supported by cdjson */
+  /** Used to define ChemDoodle styles for cdjson. For pse, false skips stored representations and colors. */
   parseStyle?: unknown;
   /** Apply assembly or symmetry transformations from the input; supported by cif/mcif, pdb, mmtf, and bcif. */
   doAssembly?: boolean;

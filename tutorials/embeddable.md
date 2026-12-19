@@ -41,6 +41,8 @@ Use lowercase HTML `data-` attributes to configure the viewer. Selection and sty
  - **`data-learning-hotkey`** The hidden-mode instructor shortcut. Defaults to `Ctrl+Alt+I` while the viewer is focused.
  - **`data-zoomto`** An {@link AtomSelectionSpec} to fit in the view; omitted fits all atoms.
 
+PyMOL sessions are supported with `data-href='example.pse'` or an explicit `data-type='pse'`. This loads molecular objects and their saved atom styles. To also restore the saved view, background, surfaces, and annotations, use {@link GLViewer#addPymolSession}; see the [PyMOL session guide](tutorial-pymol_sessions.html).
+
 Classroom support and editing controls are independent. For example,
 `data-learning="true" data-ui="true"` enables both; hidden classroom viewers can
 omit `data-ui` and receive editing controls when activated as the instructor.

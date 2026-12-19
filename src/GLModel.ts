@@ -14,6 +14,7 @@ import { elementColors } from "./colors";
 import { get, deepCopy, extend, getExtent, getAtomProperty, makeFunction, getPropertyRange, specStringToObject, getbin, getColorFromStyle, inflateString } from "./utilities";
 import { Gradient, GradientType } from "./Gradient";
 import { Parsers } from "./parsers";
+import { isPSEFormat } from "./parsers/formats";
 import { NetCDFReader } from "netcdfjs"
 import { AtomSelectionSpec, AtomSpec } from "./specs";
 import { GLViewer } from "GLViewer";
@@ -1476,14 +1477,13 @@ export class GLModel {
             const isAromatic = rawBondOrder === 4;
             let renderBondOrder: number;
             if (isAromatic) {
-                // "circle" draws a single bond + torus per ring
+                // "circle" and "inset" keep the main bond on the atom centers.
                 // "dashed" draws one solid + one dashed bond (1.5 order)
-                renderBondOrder = (aromaticStyle === "circle") ? 1 : 1.5;
+                renderBondOrder = (aromaticStyle === "circle" || aromaticStyle === "inset") ? 1 : 1.5;
             } else {
                 renderBondOrder = rawBondOrder;
             }
 
-            const drawCyl = selectCylDrawMethod(renderBondOrder);
             const j = atom.bonds[i]; // our neighbor
             const atom2 = atoms[j]; //parsePDB, etc should only add defined bonds
             mp = mp2 = mp3 = null;
@@ -1516,6 +1516,10 @@ export class GLModel {
                         C2 = CC.color(bstyle.color2) as Color;
                     }
                 }
+                // Resolve this override before choosing solid or dashed geometry.
+                if (singleBond) renderBondOrder = 1;
+                const drawCyl = selectCylDrawMethod(renderBondOrder);
+                const insetAromatic = isAromatic && aromaticStyle === "inset" && !singleBond;
                 const p1 = new Vector3(atom.x, atom.y, atom.z);
                 const p2 = new Vector3(atom2.x, atom2.y, atom2.z);
 
@@ -1553,8 +1557,8 @@ export class GLModel {
                         toCap = 2;
 
                     const isDashed = renderBondOrder % 1 !== 0;
-                    const colA = isDashed ? dashed1 : C1;
-                    const colB = isDashed ? dashed2 : C2;
+                    const colA = insetAromatic ? solid1 : isDashed ? dashed1 : C1;
+                    const colB = insetAromatic ? solid2 : isDashed ? dashed2 : C2;
 
                     drawCyl(geo, p1, p2, bondR, colA, colB, fromCap, toCap);
 
@@ -1583,7 +1587,39 @@ export class GLModel {
                         }
                     }
 
-                    if (isAromatic && aromaticStyle === "circle") {
+                    if (insetAromatic) {
+                        // Side dashes depend on ring geometry and must be rebuilt when atoms move.
+                        this._coordMapComplete = false;
+                        this._pickMapComplete = false;
+                        const offset = this.getSideBondV(atom, atom2, i);
+                        const inward = bstyle?.dashedBondFlip ?? this.chooseDashedSide(atom, atom2, p1, p2, offset);
+                        offset.multiplyScalar((inward ? 1 : -1) * 1.5 * bondR);
+                        const start = p1.clone().add(offset), end = p2.clone().add(offset);
+                        const dir = p2.clone().sub(p1);
+                        const dashRadius = 0.4 * bondR;
+                        const configuredDashes = bstyle?.dashedBondConfig?.dashLength !== undefined
+                            || bstyle?.dashedBondConfig?.gapLength !== undefined
+                            || style.dashedBondConfig?.dashLength !== undefined
+                            || style.dashedBondConfig?.gapLength !== undefined;
+                        const segments = configuredDashes
+                            ? this.calculateDashes(start, end, dashRadius, perBondDashLength, perBondGapLength, [dashed1, dashed2])
+                            : [
+                                {from: start.clone().add(dir.clone().multiplyScalar(0.24)),
+                                    to: start.clone().add(dir.clone().multiplyScalar(0.44)), color: dashed1},
+                                {from: start.clone().add(dir.clone().multiplyScalar(0.56)),
+                                    to: start.clone().add(dir.clone().multiplyScalar(0.76)), color: dashed2}
+                            ];
+                        const drawDash = geo.imposter ? GLModel.drawStickImposter : GLDraw.drawCylinder;
+                        for (const segment of segments) {
+                            drawDash(geo, segment.from, segment.to, dashRadius, segment.color, 2, 2);
+                            const t = GLModel.midT(segment.from, segment.to, atom, atom2);
+                            const owner = t === null || t < 0.5 + 1e-6 ? atom : atom2;
+                            if (owner.clickable || owner.hoverable) {
+                                owner.intersectionShape.cylinder.push(new Cylinder(segment.from, segment.to, dashRadius));
+                                owner.intersectionShape.sphere.push(new Sphere(segment.from, dashRadius), new Sphere(segment.to, dashRadius));
+                            }
+                        }
+                    } else if (isAromatic && aromaticStyle === "circle" && !singleBond) {
                         // A degenerate ring may emit no torus now but become visible next frame.
                         this._coordMapComplete = false;
                         const torusColor = perBondDashed || dashedColor || C1;
@@ -1779,6 +1815,7 @@ export class GLModel {
         var drawSphere = false;
         var numsinglebonds = 0;
         var differentradii = false;
+        let insetCoversJoint = false;
         //also, if any bonds were drawn as multiples, need sphere
         for (i = 0; i < atom.bonds.length; i++) {
             singleBond = atomSingleBond;
@@ -1792,6 +1829,21 @@ export class GLModel {
             if (singleBond || atom.bondOrder[i] == 1) {
                 numsinglebonds++;
             }
+            // The lower-index endpoint supplies the style actually used to draw
+            // this bond. Hidden, wire-only, dashed, or thinner bonds do not cover
+            // the whole joint and may still need its sphere.
+            const neighbor = atoms[atom.bonds[i]];
+            const owner = atom.index < neighbor.index ? atom : neighbor;
+            const ownerStyle = owner.style.stick;
+            const bondIndex = owner === atom ? i : owner.bonds.indexOf(atom.index);
+            const bondStyle = owner.bondStyles?.[bondIndex];
+            const radius = bondStyle?.radius || ownerStyle?.radius || this.defaultStickRadius;
+            if (neighbor.style.stick && !neighbor.style.stick.hidden
+                && ownerStyle.aromaticStyle === "inset" && !ownerStyle.dashedBonds
+                && owner.bondOrder[bondIndex] === 4 && !bondStyle?.iswire && radius >= atomBondR
+                && (geo.imposter || (!atom.capDrawn && atom.bonds.length < 4))) {
+                insetCoversJoint = true;
+            }
         }
 
         if (differentradii) { //jmol style double/triple bonds - no sphere
@@ -1801,7 +1853,9 @@ export class GLModel {
             drawSphere = true;
         }
 
-        if (drawSphere) {
+        // Inset bonds already meet at the atom centers with full-radius rounded
+        // ends, so a separate junction sphere is redundant (and darkens opacity).
+        if (drawSphere && !insetCoversJoint) {
             bondR = atomBondR;
             //do not use bond style as this can be variable, particularly
             //with jmol export of double/triple bonds
@@ -2683,7 +2737,7 @@ export class GLModel {
             let atom = atoms[i];
             if (atom) {
                 atom.style = atom.style || deepCopy(GLModel.defaultAtomStyle);
-                atom.color = atom.color || this.ElementColors[atom.elem] || this.defaultColor;
+                atom.color = atom.color ?? this.ElementColors[atom.elem] ?? this.defaultColor;
                 atom.model = this.id;
                 if (atom.clickable || atom.hoverable)
                     atom.intersectionShape = { sphere: [], cylinder: [], line: [], triangle: [] };
@@ -2695,11 +2749,11 @@ export class GLModel {
      * selects the first nonempty frame. Later loads append atoms to the current frame
      * unless options.frames is true. Use options.multimodel to read multiple structures.
      *
-     * @param {string|ArrayBuffer} data - atom structure file input data string, for gzipped input use ArrayBuffer
-     * @param {string} format - input file string format (e.g 'pdb', 'sdf', 'sdf.gz', etc.)
+     * @param {string|ArrayBuffer|Uint8Array} data - File contents. Binary formats accept bytes; PSE also accepts base64.
+     * @param {string} format - Format key or filename (e.g. 'pdb', 'sdf.gz', 'pse'); see {@link FileFormats}.
      * @param {ParserOptionsSpec} options - format dependent options. Attributes depend on the input format
      */
-    public addMolData(data: string | ArrayBuffer, format: string, options: ParserOptionsSpec = {}) {
+    public addMolData(data: string | ArrayBuffer | Uint8Array, format: string, options: ParserOptionsSpec = {}) {
         var parsedAtoms = GLModel.parseMolData(data, format, options);
         this.dontDuplicateAtoms = !options.duplicateAssemblyAtoms;
         var mData = parsedAtoms.modelData;
@@ -2719,12 +2773,12 @@ export class GLModel {
         }
 
         if (this.frames.length == 0) { //first call
-            // Build frames and modelDatas in one pass, skipping empty frames.
-            // modelDatas (from SDF parsing) uses raw parsed indices, so we
-            // compact it here to stay aligned with this.frames.
+            // Empty PSE states have a position on the animation timeline.
+            const keepEmptyStates = parsedAtoms.pymol && options.frames && !options.onemol;
+            // Keep metadata aligned when other parsers omit empty frames.
             const remapped = this.modelDatas ? [] as any[] : null;
             for (let i = 0; i < parsedAtoms.length; i++) {
-                if (parsedAtoms[i].length != 0) {
+                if (parsedAtoms[i].length || keepEmptyStates) {
                     this.frames.push(parsedAtoms[i]);
                     if (remapped) remapped.push(this.modelDatas[i] || null);
                 }
@@ -4316,11 +4370,14 @@ export class GLModel {
         return values;
     };
 
-    static parseMolData(data?: string | ArrayBuffer, format: string = "", options?: ParserOptionsSpec) {
+    static parseMolData(data?: string | ArrayBuffer | Uint8Array, format: string = "", options?: ParserOptionsSpec) {
         if (!data)
             return []; //leave an empty model
 
-        if (/\.gz$/.test(format)) {
+        // PSE handles both outer compression and PyMOL's internal compressed pickle.
+        if (isPSEFormat(format)) {
+            format = 'pse';
+        } else if (/\.gz$/.test(format)) {
             //unzip gzipped files
             format = format.replace(/\.gz$/, '');
             try {
@@ -4439,6 +4496,16 @@ export interface DashedBondSpec {
 }
 
 /** Stick (cylinder) style specification
+ * @example
+ * const atoms = Array.from({length: 6}, (_, i) => ({
+ *     elem: 'C', x: 1.4 * Math.cos(i * Math.PI / 3),
+ *     y: 1.4 * Math.sin(i * Math.PI / 3), z: 0,
+ *     bonds: [(i + 5) % 6, (i + 1) % 6], bondOrder: [4, 4]
+ * }));
+ * viewer.addModel().addAtoms(atoms);
+ * viewer.setStyle({}, {stick: {radius: 0.2, aromaticStyle: 'inset', color: 'cyan'}});
+ * viewer.zoomTo();
+ * viewer.render();
  */
 export interface StickStyleSpec {
     /** do not show sticks */
@@ -4467,8 +4534,11 @@ export interface StickStyleSpec {
     showNonBonded?: boolean;
     /** Style for rendering aromatic (bond order 4) bonds.
      *  "dashed" = one solid + one dashed bond (default)
+     *  "inset" = full-radius bond on the atom centers plus thinner dashes inside the ring.
+     *  By default, two dashes occupy 24–44% and 56–76% of the bond length;
+     *  dashedBondConfig can override their lengths, spacing, and colors.
      *  "circle" = single bond + circle/torus inside the aromatic ring */
-    aromaticStyle?: "dashed" | "circle";
+    aromaticStyle?: "dashed" | "inset" | "circle";
 }
 
 

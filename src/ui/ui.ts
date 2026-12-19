@@ -9,6 +9,7 @@ import { uiStyles } from './styles';
 import { SelectionEditor, selectionSummary } from './selection';
 import { SceneObjectControls } from './objects';
 import type { LearningConfig } from './learning';
+import { isBinaryFormat, isPSEFormat } from '../parsers/formats';
 
 /** Availability of the optional viewer controls. Disabling controls does not remove models. */
 export interface UIControlOptions {
@@ -50,7 +51,7 @@ export interface UIModelSource {
 type Choice = [string, string];
 type UIColors = { color?: ColorSpec; colorscheme?: ColorschemeSpec };
 const schemeChoices: Choice[] = Object.keys(builtinColorSchemes).map(name => [name, name]);
-const formats = ['pdb', 'cif', 'bcif', 'sdf', 'mol2', 'xyz', 'pqr', 'pdbqt', 'gro', 'lammpstrj', 'prmtop', 'mmtf'];
+const formats = ['pdb', 'cif', 'bcif', 'sdf', 'mol2', 'xyz', 'pqr', 'pdbqt', 'gro', 'lammpstrj', 'prmtop', 'mmtf', 'pse'];
 const water = ['HOH', 'WAT', 'H2O'];
 let nextId = 0;
 
@@ -504,7 +505,7 @@ export class UI {
                     name = selected.name;
                     if (fileFormat === 'auto') fileFormat = this.detectFormat(name);
                     else if (/\.gz$/i.test(name)) fileFormat += '.gz';
-                    data = await this.readFile(selected, /(?:bcif|mmtf|gz)$/.test(fileFormat));
+                    data = await this.readFile(selected, isBinaryFormat(fileFormat));
                 } else {
                     let url: URL;
                     if (kind === 'pdb') {
@@ -524,7 +525,7 @@ export class UI {
                     }
                     const response = await fetch(url.href, { signal: this.abort.signal });
                     if (!response.ok) throw new Error(`The structure could not be downloaded (HTTP ${response.status}).`);
-                    data = /(?:bcif|mmtf|gz)$/.test(fileFormat) ? await response.arrayBuffer() : await response.text();
+                    data = isBinaryFormat(fileFormat) ? await response.arrayBuffer() : await response.text();
                 }
                 if (this.destroyed || !this.editEnabled || generation !== this.loadGeneration) return;
                 const model = frames ? this.state.viewer.addModelsAsFrames(data, fileFormat)
@@ -534,9 +535,11 @@ export class UI {
                     throw new Error('No atoms were found. Check the file format and try again.');
                 }
                 this.state.modelTitles.set(model.getID(), name);
-                const atoms = model.selectedAtoms({});
-                model.setStyle({}, isPolymer(atoms) ? { cartoon: { color: 'spectrum' } } : { stick: {} });
-                if (isPolymer(atoms)) model.setStyle({ hetflag: true, not: { or: water.map(resn => ({ resn })) } }, { stick: {} });
+                if (!isPSEFormat(fileFormat)) {
+                    const polymer = isPolymer(model.selectedAtoms({}));
+                    model.setStyle({}, polymer ? { cartoon: { color: 'spectrum' } } : { stick: {} });
+                    if (polymer) model.setStyle({ hetflag: true, not: { or: water.map(resn => ({ resn })) } }, { stick: {} });
+                }
                 this.state.viewer.zoomTo({ model: model.getID() }); this.state.viewer.render();
                 this.config.onModelLoaded?.(model, { kind, value, format: fileFormat, data, frames, name });
                 this.state.refresh();

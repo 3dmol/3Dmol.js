@@ -23,6 +23,7 @@
     const sourceKinds = new Set(['pdb', 'cif', 'cid', 'mmtf', 'url', 'file', 'snapshot']);
     const forbiddenKeys = new Set(['__proto__', 'prototype', 'constructor']);
     const copy = value => JSON.parse(JSON.stringify(value));
+    const isPSE = format => /^pse(?:\.gz)?$/i.test(format);
     function assertObject(value, name) {
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${name} must be an object.`);
     }
@@ -135,7 +136,7 @@
         };
         for (const [rawKey, value] of commands) {
             const key = rawKey.toLowerCase();
-            if (sourceKinds.has(key) && !['file', 'snapshot'].includes(key)) scene.models.push({ kind: key, value, frames: true });
+            if (sourceKinds.has(key) && !['file', 'snapshot'].includes(key)) scene.models.push({ kind: key, value });
             else if (key === 'type' || key === 'frames') {
                 const model = scene.models[scene.models.length - 1];
                 if (!model) throw new Error(`${key} must follow a structure source.`);
@@ -170,8 +171,9 @@
         for (const model of scene.models) {
             model.format ||= model.kind === 'url' ? inferFormat(model.value) : model.kind === 'cid' ? 'sdf' : model.kind === 'mmtf' ? 'cif' : model.kind;
             if (model.kind === 'url' && new URL(model.value, baseURL).pathname.endsWith('.gz') && !model.format.endsWith('.gz')) model.format += '.gz';
+            model.frames ??= !isPSE(model.format);
         }
-        if (scene.models.length && !scene.selections.some(entry => entry.styles.length)) scene.selections.unshift({ name: 'All atoms', spec: {}, styles: [{ spec: { line: {} } }] });
+        if (scene.models.length && !scene.models.some(model => isPSE(model.format)) && !scene.selections.some(entry => entry.styles.length)) scene.selections.unshift({ name: 'All atoms', spec: {}, styles: [{ spec: { line: {} } }] });
         if (!scene.atomColors?.length) scene.surfaces.forEach(surface => delete surface.colorOperationCount);
         return validateScene(scene);
     }
@@ -354,7 +356,7 @@
             const read = async address => {
                 const response = await request(address, { signal });
                 if (!response.ok) throw new Error(`Unable to load ${source.value} (HTTP ${response.status}).`);
-                const data = await (/(?:\.gz|bcif|mmtf)$/.test(format) ? response.arrayBuffer() : response.text());
+                const data = await (/(?:\.gz|bcif|mmtf|pse)$/i.test(format) ? response.arrayBuffer() : response.text());
                 // echo.cgi returns HTTP 200 even when RCSB supplies an error page.
                 // Treat missing atom records as a failed PDB candidate so CIF can load.
                 if (source.kind === 'pdb' && format === 'pdb' && !/^(?:ATOM  |HETATM)/m.test(data)) {
@@ -412,10 +414,14 @@
                             model.setAtomDefaults(atoms);
                             atoms.forEach((atom, index) => { if (colors[index] !== undefined) atom.color = colors[index]; });
                         }
-                    } else model = source.frames === false ? viewer.addModel(loaded.data, loaded.format, copy(source.options || {}))
-                        : viewer.addModelsAsFrames(loaded.data, loaded.format, copy(source.options || {}));
+                    } else {
+                        const frames = source.frames ?? !isPSE(loaded.format);
+                        const options = copy(source.options || {});
+                        model = frames ? viewer.addModelsAsFrames(loaded.data, loaded.format, options)
+                            : viewer.addModel(loaded.data, loaded.format, options);
+                    }
                     if (!model.selectedAtoms({}).length) { viewer.removeModel(model); throw new Error(`No atoms found in ${source.value}. Check its file format.`); }
-                    if (source.kind !== 'snapshot') model.setStyle({}, { line: {} });
+                    if (source.kind !== 'snapshot' && !isPSE(loaded.format)) model.setStyle({}, { line: {} });
                     for (const group of source.baseStyles || []) model.setStyle({ index: group.indices }, group.style);
                     if (source.colors) {
                         const internal = model.getInternalState();
