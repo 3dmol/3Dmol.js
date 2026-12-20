@@ -999,16 +999,18 @@ export class GLShape {
 
         var count = cylinderLength / (cylinderSpec.gapLength + cylinderSpec.dashLength);
 
-        var new_start = new Vector3(cylinderSpec.start.x || 0,
-            cylinderSpec.start.y || 0, cylinderSpec.start.z || 0);
-        var new_end = new Vector3(cylinderSpec.end.x,
-            cylinderSpec.end.y || 0, cylinderSpec.end.z || 0);
+        var new_start = start;
+        var new_end: Vector3;
 
         var gapVector = new Vector3((end.x - start.x) / (cylinderLength / cylinderSpec.gapLength), (end.y - start.y) / (cylinderLength / cylinderSpec.gapLength), (end.z - start.z) / (cylinderLength / cylinderSpec.gapLength));
         var dashVector = new Vector3((end.x - start.x) / (cylinderLength / cylinderSpec.dashLength), (end.y - start.y) / (cylinderLength / cylinderSpec.dashLength), (end.z - start.z) / (cylinderLength / cylinderSpec.dashLength));
 
         for (var place = 0; place < count; place++) {
-            new_end = new Vector3(new_start.x + dashVector.x, new_start.y + dashVector.y, new_start.z + dashVector.z);
+            // the last dash is cut short so it does not extend past end
+            if (place * (cylinderSpec.dashLength + cylinderSpec.gapLength) + cylinderSpec.dashLength > cylinderLength)
+                new_end = end;
+            else
+                new_end = new Vector3(new_start.x + dashVector.x, new_start.y + dashVector.y, new_start.z + dashVector.z);
 
             this.intersectionShape.cylinder.push(new Cylinder(new_start, new_end, radius));
 
