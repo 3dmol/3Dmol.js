@@ -21,8 +21,48 @@ import { encodeSceneValue, decodeSceneValue, snapshotGeometry, restoreGeometry }
 import { isPSEFormat } from './parsers/formats';
 import { PSE } from './parsers/PSE';
 import { pymolCamera, pymolDistanceRadius, pymolDistanceSegments } from './parsers/utils/pymolScene';
+import { assertNever, resolveLegacyDragBinding, resolveMouseControls } from './MouseControls';
+import type { MouseClippingAction, MouseControlConfig, ResolvedMouseControls } from './MouseControls';
+import { resolveDragMotion, resolveWheelMotion } from './MouseControlInput';
+import type { DragMotion, MouseDragInput, WheelMotion } from './MouseControlInput';
+export type { MouseControlConfig, MouseControlSpec, MouseControlPreset, MouseButton, MouseModifier,
+    MouseDragAction, MouseWheelAction, MouseDragBinding, MouseWheelBinding } from './MouseControls';
 
 export const CONTEXTS_PER_VIEWPORT = 16;
+
+/** @ignore */
+interface MouseSlabState {
+    near: number;
+    far: number;
+}
+
+/** @ignore */
+interface MouseZoomState {
+    readonly zoom: number;
+    readonly slab: MouseSlabState;
+}
+
+/** @ignore */
+interface MouseDragStart extends MouseZoomState {
+    readonly x: number;
+    readonly y: number;
+    readonly button: number | undefined;
+    readonly touchDistance: number;
+    readonly rotation: Quaternion;
+    readonly modelPosition: Vector3;
+}
+
+/** @ignore */
+interface MouseCoordinates {
+    x: number;
+    y: number;
+    canvasLeft: number;
+    canvasTop: number;
+    viewportX: number;
+    viewportY: number;
+    viewportWidth: number;
+    viewportHeight: number;
+}
 
 interface SurfObj {
     geo: Geometry;
@@ -116,6 +156,14 @@ export class GLViewer {
     private defaultcolors: any;
     private config: ViewerSpec;
     private nomouse = false;
+    private readonly mouseControls: ResolvedMouseControls;
+    private readonly mouseDragInput: MouseDragInput = {
+        dx: 0, dy: 0, pixelDx: 0, pixelDy: 0, startX: 0, startY: 0, x: 0, y: 0
+    };
+    private readonly mouseDragMotion: DragMotion = {
+        action: 'none', dx: 0, dy: 0, amount: 0, angle: 0, resetZoomAndRotation: false
+    };
+    private readonly mouseWheelMotion: WheelMotion = { action: 'none', amount: 0, angle: 0 };
     private bgColor: any;
     private camerax: number;
     private _viewer: GLViewer;
@@ -191,23 +239,15 @@ export class GLViewer {
         "SES": SurfaceType.SES
     };
 
-    private cq = new Quaternion(0, 0, 0, 1);
     private dq = new Quaternion(0, 0, 0, 1);
     private animated = 0;
     private animationTimers = new Set<PausableTimer>();
     private motionTimers = new Set<ReturnType<typeof setTimeout>>();
     private captureCancellations = new Set<() => void>();
     private isDragging = false;
-    private mouseStartX = 0;
-    private mouseStartY = 0;
-    private touchDistanceStart = 0;
+    private dragStart: MouseDragStart | null = null;
     private touchHold = false;
-    private currentModelPos = 0;
-    private cz = 0;
-    private cslabNear = 0;
-    private cslabFar = 0;
 
-    private mouseButton: any;
     private hoverTimeout: any;
     private longTouchTimeout: any;
 
@@ -618,7 +658,7 @@ export class GLViewer {
                     // This only applies to clicks from "mouseup" events after right-click.
                     // Clicks from "touchend" after longtouch contextmenu are suppressed
                     // in _handleContextMenu.
-                    const isContextMenu = this.mouseButton === 3
+                    const isContextMenu = this.dragStart?.button === 3
                         && this.contextMenuEnabledObjects.includes(selected)
                         && this.userContextMenuHandler;
                     if (!isContextMenu) {
@@ -707,14 +747,16 @@ export class GLViewer {
      * @param {{ allowTolerance, tolerance: number }} options
      */
     private closeEnoughForClick(event, { allowTolerance = event.targetTouches, tolerance = 5 } = {}) {
+        const start = this.dragStart;
+        if (!start) return false;
         const x = this.getX(event);
         const y = this.getY(event);
         if (allowTolerance) {
-            const deltaX = Math.abs(x - this.mouseStartX);
-            const deltaY = Math.abs(y - this.mouseStartY);
+            const deltaX = Math.abs(x - start.x);
+            const deltaY = Math.abs(y - start.y);
             return deltaX <= tolerance && deltaY <= tolerance;
         } else {
-            return x === this.mouseStartX && y === this.mouseStartY;
+            return x === start.x && y === start.y;
         }
     }
 
@@ -850,6 +892,8 @@ export class GLViewer {
      * @param {ViewerSpec} config Object containing optional configuration for the viewer
      */
     constructor(element, c: ViewerSpec = {}) {
+        // Reject invalid bindings before allocating a renderer or installing listeners.
+        this.mouseControls = resolveMouseControls(c.mouseControls);
         // set variables
         this.config = c;
         this.callback = this.config.callback;
@@ -1374,20 +1418,17 @@ export class GLViewer {
         if (x === undefined)
             return;
         this.isDragging = true;
-        this.mouseButton = ev.which;
-        this.mouseStartX = x;
-        this.mouseStartY = y;
         this.touchHold = true;
-        this.touchDistanceStart = 0;
-        if (ev.targetTouches &&
-            ev.targetTouches.length == 2) {
-            this.touchDistanceStart = this.calcTouchDistance(ev);
-        }
-        this.cq = this.rotationGroup.quaternion.clone();
-        this.cz = this.rotationGroup.position.z;
-        this.currentModelPos = this.modelGroup.position.clone();
-        this.cslabNear = this.slabNear;
-        this.cslabFar = this.slabFar;
+        this.dragStart = {
+            x, y,
+            // Legacy custom handlers can supply coordinates without either button field.
+            button: ev.which || (ev.button === undefined ? 1 : ev.button + 1),
+            touchDistance: ev.targetTouches?.length === 2 ? this.calcTouchDistance(ev) : 0,
+            rotation: this.rotationGroup.quaternion.clone(),
+            modelPosition: this.modelGroup.position.clone(),
+            zoom: this.rotationGroup.position.z,
+            slab: { near: this.slabNear, far: this.slabFar }
+        };
 
         let self = this;
         if (ev.targetTouches && ev.targetTouches.length === 1) {
@@ -1434,8 +1475,11 @@ export class GLViewer {
         this.isDragging = false;
     }
 
-    public _handleMouseScroll(ev) { // Zoom
+    public _handleMouseScroll(ev) {
         if (this.destroyed) return;
+        const binding = this.mouseControls.wheel(ev);
+        // An unbound wheel belongs to the surrounding page.
+        if (binding.action === 'none') return;
         ev.preventDefault();
         if (!this.scene)
             return;
@@ -1448,21 +1492,74 @@ export class GLViewer {
             return;
         }
 
-        var scaleFactor = (this.CAMERA_Z - this.rotationGroup.position.z) * 0.85;
-        var mult = 1.0;
-        if (ev.ctrlKey) {
-            mult = -1.0; //this is a pinch event turned into a wheel event (or they're just holding down the ctrl)
-        }
-        if (ev.detail) {
-            this.rotationGroup.position.z += mult * scaleFactor * ev.detail / 10;
-        } else if (ev.wheelDelta) {
-            //dampen the wheelDelta since some browser/OS/mouse combinations can be quite large
-            let wd = ev.wheelDelta * 600 / (ev.wheelDelta + 600);
-            this.rotationGroup.position.z -= mult * scaleFactor * wd / 400;
-        }
-        this.rotationGroup.position.z = this.adjustZoomToLimits(this.rotationGroup.position.z);
-        this.requestInteractiveRender();
+        resolveWheelMotion(binding, ev, this.HEIGHT, this.mouseWheelMotion);
+        if (this.applyWheelMotion(this.mouseWheelMotion)) this.requestInteractiveRender();
     };
+
+    private applyWheelMotion(motion: WheelMotion): boolean {
+        // Copy scratch values before any camera operation can invoke caller code.
+        const { action, amount, angle } = motion;
+        switch (action) {
+            case 'none': return false;
+            case 'zoom':
+            case 'zoomSlab': {
+                const startZoom = this.rotationGroup.position.z;
+                const target = startZoom + amount * (this.CAMERA_Z - startZoom) * 0.85;
+                this.applyMouseZoom(target, action, startZoom, this.slabNear, this.slabFar);
+                break;
+            }
+            case 'roll':
+                this.applyMouseRoll(angle, this.rotationGroup.quaternion);
+                break;
+            case 'slabNear':
+            case 'slabFar':
+            case 'slabTranslate':
+            case 'slabWidth':
+                this.applyMouseClipping(action, amount, this.slabNear, this.slabFar);
+                break;
+            default: return assertNever(action);
+        }
+        return true;
+    }
+
+    /** Apply zoom limits before deriving any coupled clipping adjustment. */
+    private applyMouseZoom(target: number, action: 'zoom' | 'focus' | 'zoomSlab', startZoom: number,
+        near: number, far: number): void {
+        const zoom = this.adjustZoomToLimits(target);
+        this.rotationGroup.position.z = zoom;
+        switch (action) {
+            case 'zoom': return;
+            case 'zoomSlab':
+                this.applyMouseClipping('slabTranslate', zoom - startZoom, near, far);
+                return;
+            case 'focus': {
+                const ratio = (this.CAMERA_Z - zoom) / Math.max(1, this.CAMERA_Z - startZoom);
+                this.applyMouseClipping('slabWidth', (far - near) * (ratio - 1) / 2, near, far);
+                return;
+            }
+            default: assertNever(action);
+        }
+    }
+
+    /** Mouse clipping operations use offsets relative to the scene center. */
+    private applyMouseClipping(action: MouseClippingAction, delta: number, near: number, far: number): void {
+        switch (action) {
+            case 'slabNear': this.slabNear = Math.min(near + delta, far - 0.01); return;
+            case 'slabFar': this.slabFar = Math.max(far + delta, near + 0.01); return;
+            case 'slabTranslate':
+                this.slabNear = near + delta;
+                this.slabFar = far + delta;
+                return;
+            case 'slabWidth': {
+                const center = (near + far) / 2;
+                const half = Math.max(0.005, (far - near) / 2 + delta);
+                this.slabNear = center - half;
+                this.slabFar = center + half;
+                return;
+            }
+            default: assertNever(action);
+        }
+    }
 
     /**
      * Return a PNG data URI of the current canvas, including all panels when
@@ -1566,7 +1663,7 @@ export class GLViewer {
         this.hoverDuration = duration;
     };
 
-    private mouseXY(x, y) {
+    private mouseXY(x, y): MouseCoordinates {
         //convert to -1..1 coordinates
         let offset = this.canvasOffset();
         let ratioX = this.renderer.getXRatio();
@@ -1581,7 +1678,109 @@ export class GLViewer {
         let mouseX = ((x - offset.left - viewxoff) / (this.WIDTH / ratioX)) * 2 - 1;
         let mouseY = -((y - offset.top - viewyoff) / (this.HEIGHT / ratioY)) * 2 + 1;
 
-        return { x: mouseX, y: mouseY };
+        return {
+            x: mouseX, y: mouseY, canvasLeft: offset.left, canvasTop: offset.top,
+            viewportX: viewxoff, viewportY: viewyoff,
+            viewportWidth: this.WIDTH / ratioX, viewportHeight: this.HEIGHT / ratioY
+        };
+    }
+
+    /** Adapt mouse/touch coordinates to the gesture interpreter's units. */
+    private getMouseDragMotion(ev, x: number, y: number, mouse: MouseCoordinates, start: MouseDragStart): DragMotion {
+        const ratioX = this.renderer.getXRatio();
+        const ratioY = this.renderer.getYRatio();
+        let dy = (y - start.y) / this.HEIGHT;
+        let gesture: 'zoom' | 'translate' | undefined;
+        if (start.touchDistance !== 0 && ev.targetTouches?.length === 2) {
+            gesture = 'zoom';
+            dy = (this.calcTouchDistance(ev) - start.touchDistance) * 2 / (this.WIDTH + this.HEIGHT);
+        } else if (ev.targetTouches?.length === 3) {
+            gesture = 'translate';
+        }
+        // Touch gestures retain the legacy bindings independently of the mouse preset.
+        const binding = ev.targetTouches
+            ? resolveLegacyDragBinding(start.button, ev, gesture)
+            : this.mouseControls.drag(start.button, ev);
+        const input = this.mouseDragInput;
+        input.dx = (x - start.x) / this.WIDTH * ratioX;
+        input.dy = dy * ratioY;
+        input.pixelDx = ratioX * (x - start.x);
+        input.pixelDy = ratioY * (y - start.y);
+        input.x = mouse.x;
+        input.y = mouse.y;
+        // Reuse this event's geometry, including layout changes, without a second rect read.
+        // Evaluate directly so cancellation cannot move an edge start across the roll threshold.
+        input.startX = (start.x - mouse.canvasLeft - mouse.viewportX) / mouse.viewportWidth * 2 - 1;
+        input.startY = -(start.y - mouse.canvasTop - mouse.viewportY) / mouse.viewportHeight * 2 + 1;
+        resolveDragMotion(binding, input, this.mouseDragMotion);
+        return this.mouseDragMotion;
+    }
+
+    private applyDragMotion(motion: DragMotion, start: MouseDragStart): boolean {
+        // Projection or rendering hooks can dispatch another input event on this viewer.
+        const { action, dx, dy, amount, angle, resetZoomAndRotation } = motion;
+        if (resetZoomAndRotation) {
+            // Rechoose the dominant zoom/roll axis from the original view on every move.
+            this.rotationGroup.quaternion.copy(start.rotation);
+            this.rotationGroup.position.z = start.zoom;
+        }
+        switch (action) {
+            case 'none': return false;
+            case 'rotate':
+                this.applyMouseRotation(dx, dy, start.rotation);
+                break;
+            case 'roll':
+                this.applyMouseRoll(angle, start.rotation);
+                break;
+            case 'translate': {
+                const offset = this.screenOffsetToModel(dx, dy);
+                this.modelGroup.position.addVectors(start.modelPosition, offset);
+                break;
+            }
+            case 'translateZ': {
+                const scale = Math.max(80, (this.CAMERA_Z - start.zoom) * 0.85);
+                const offset = new Vector3(0, 0, amount * scale);
+                // Like screenOffsetToModel, applyQuaternion converts screen offsets to model coordinates.
+                offset.applyQuaternion(start.rotation);
+                this.modelGroup.position.addVectors(start.modelPosition, offset);
+                break;
+            }
+            case 'zoom':
+            case 'focus':
+            case 'zoomSlab': {
+                // Legacy scaling uses current zoom, but displacement is measured from drag start.
+                const currentZoom = this.rotationGroup.position.z;
+                const scale = Math.max(80, (this.CAMERA_Z - currentZoom) * 0.85);
+                this.applyMouseZoom(start.zoom + amount * scale, action, start.zoom, start.slab.near, start.slab.far);
+                break;
+            }
+            case 'slab':
+                // Preserve the original two-axis clipping behavior, including plane crossing.
+                this.slabNear = start.slab.near + dx * 100;
+                this.slabFar = start.slab.far - dy * 100;
+                break;
+            case 'slabNear':
+            case 'slabFar':
+            case 'slabTranslate':
+            case 'slabWidth':
+                this.applyMouseClipping(action, amount, start.slab.near, start.slab.far);
+                break;
+            default: return assertNever(action);
+        }
+        return true;
+    }
+
+    private applyMouseRotation(dx: number, dy: number, start: Quaternion): void {
+        const distance = Math.hypot(dx, dy);
+        if (distance === 0) return;
+        const scale = Math.sin(distance * Math.PI) / distance;
+        this.dq.set(Math.cos(distance * Math.PI), 0, scale * dx, -scale * dy);
+        this.rotationGroup.quaternion.set(1, 0, 0, 0).multiply(this.dq).multiply(start);
+    }
+
+    private applyMouseRoll(angle: number, start: Quaternion): void {
+        this.dq.set(0, 0, Math.sin(angle / 2), Math.cos(angle / 2)).multiply(start);
+        this.rotationGroup.quaternion.copy(this.dq);
     }
 
     public _handleMouseMove(ev) { // touchmove
@@ -1596,9 +1795,6 @@ export class GLViewer {
         if (x === undefined)
             return;
 
-        let ratioX = this.renderer.getXRatio();
-        let ratioY = this.renderer.getYRatio();
-
         let mouse = this.mouseXY(x, y);
 
         let self = this;
@@ -1608,7 +1804,6 @@ export class GLViewer {
             if (this.destroyed) return;
         }
 
-        var mode = 0;
         if (!this.control_all && !this.isInViewer(x, y)) {
             return;
         }
@@ -1624,7 +1819,8 @@ export class GLViewer {
                 this.hoverDuration);
         }
 
-        if (!this.isDragging)
+        const start = this.dragStart;
+        if (!this.isDragging || !start)
             return;
 
         // Cancel longtouch timer to avoid invoking context menu if dragged away from start
@@ -1633,50 +1829,8 @@ export class GLViewer {
             clearTimeout(this.longTouchTimeout);
         }
 
-        var dx = (x - this.mouseStartX) / this.WIDTH;
-        var dy = (y - this.mouseStartY) / this.HEIGHT;
-        // check for pinch
-        if (this.touchDistanceStart != 0 &&
-            ev.targetTouches &&
-            ev.targetTouches.length == 2) {
-            var newdist = this.calcTouchDistance(ev);
-            // change to zoom
-            mode = 2;
-            dy = (newdist - this.touchDistanceStart) * 2 / (this.WIDTH + this.HEIGHT);
-        } else if (ev.targetTouches &&
-            ev.targetTouches.length == 3) {
-            // translate
-            mode = 1;
-        }
-
-        dx *= ratioX;
-        dy *= ratioY;
-        var r = Math.hypot(dx, dy);
-        var scaleFactor;
-        if (mode == 3 || (this.mouseButton == 3 && ev.ctrlKey)) { // Slab
-            this.slabNear = this.cslabNear + dx * 100;
-            this.slabFar = this.cslabFar - dy * 100;
-        } else if (mode == 2 || this.mouseButton == 3 || ev.shiftKey) { // Zoom
-            scaleFactor = (this.CAMERA_Z - this.rotationGroup.position.z) * 0.85;
-            if (scaleFactor < 80)
-                scaleFactor = 80;
-            this.rotationGroup.position.z = this.cz + dy * scaleFactor;
-            this.rotationGroup.position.z = this.adjustZoomToLimits(this.rotationGroup.position.z);
-        } else if (mode == 1 || this.mouseButton == 2 || ev.ctrlKey) { // Translate
-            var t = this.screenOffsetToModel(ratioX * (x - this.mouseStartX), ratioY * (y - this.mouseStartY));
-            this.modelGroup.position.addVectors(this.currentModelPos, t);
-
-        } else if ((mode === 0 || this.mouseButton == 1) && r !== 0) { // Rotate
-            var rs = Math.sin(r * Math.PI) / r;
-            this.dq.x = Math.cos(r * Math.PI);
-            this.dq.y = 0;
-            this.dq.z = rs * dx;
-            this.dq.w = -rs * dy;
-            this.rotationGroup.quaternion.set(1, 0, 0, 0);
-            this.rotationGroup.quaternion.multiply(this.dq);
-            this.rotationGroup.quaternion.multiply(this.cq);
-        }
-        this.requestInteractiveRender();
+        const motion = this.getMouseDragMotion(ev, x, y, mouse, start);
+        if (this.applyDragMotion(motion, start)) this.requestInteractiveRender();
     };
 
     /** User specified function for handling a context menu event.
@@ -1688,9 +1842,10 @@ export class GLViewer {
     public _handleContextMenu(ev) {
         if (this.destroyed) return;
         ev.preventDefault();
-        if (this.closeEnoughForClick(ev)) {
-            var x = this.mouseStartX;
-            var y = this.mouseStartY;
+        const start = this.dragStart;
+        if (start && this.closeEnoughForClick(ev)) {
+            var x = start.x;
+            var y = start.y;
             var offset = this.canvasOffset();
             let mouse = this.mouseXY(x, y);
             let mouseX = mouse.x;
@@ -1703,8 +1858,8 @@ export class GLViewer {
             }
 
             var offset = this.canvasOffset();
-            var x = this.mouseStartX - offset.left;
-            var y = this.mouseStartY - offset.top;
+            var x = start.x - offset.left;
+            var y = start.y - offset.top;
             if (this.userContextMenuHandler) {
                 this.userContextMenuHandler(selected, x, y, intersects, ev);
                 // We've processed this as a context menu evt; ignore further mouseup / touchend.
@@ -5841,6 +5996,7 @@ export class GLViewer {
         clearTimeout(this.longTouchTimeout);
         this.touchHold = false;
         this.isDragging = false;
+        this.dragStart = null;
         this.current_hover = null;
         for (const cancel of this.captureCancellations) cancel();
         this.captureCancellations.clear();
@@ -6240,6 +6396,14 @@ export interface ViewStyle {
  * GLViewer input specification
  */
 export interface ViewerSpec {
+    /**
+     * Creation-time mouse navigation preset or exact button/modifier overrides.
+     * Defaults to the existing 3Dmol controls. Named presets include pymol,
+     * chimerax, chimera, jmol (jsmol), and molstar; none disables mouse navigation.
+     * Touchscreen gestures, picking and hover callbacks are independent.
+     * @see MouseControlSpec
+     */
+    mouseControls?: MouseControlConfig;
     /**
      * Automatically destroy the viewer when its previously connected container is removed.
      * Defaults to true. Cleanup is deferred to the next timer task so synchronous and

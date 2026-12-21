@@ -55,6 +55,10 @@ The [API index for agents](llms.txt) links to Markdown generated from the same s
 | Zoom        | Scroll Wheel or Second Mouse Button or Shift+Primary | Pinch (double touch) |
 | Slab        | Ctrl+Second                                          | Not Available        |
 
+These are the default controls. Set `mouseControls` when creating a viewer to use
+a molecular-tool preset ({@link MouseControlPreset}) or custom bindings
+({@link MouseControlSpec}).
+
 ## Using 3Dmol.js
 
 3Dmol.js provides a full-featured API for manipulating and styling molecular data.

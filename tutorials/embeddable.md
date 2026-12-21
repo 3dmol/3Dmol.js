@@ -41,6 +41,17 @@ Use lowercase HTML `data-` attributes to configure the viewer. Selection and sty
  - **`data-learning-hotkey`** The hidden-mode instructor shortcut. Defaults to `Ctrl+Alt+I` while the viewer is focused.
  - **`data-zoomto`** An {@link AtomSelectionSpec} to fit in the view; omitted fits all atoms.
 
+Choose a mouse-control preset through `data-config`, for example:
+
+```html
+<div class="viewer_3Dmoljs" style="width: 400px; height: 400px; position: relative;"
+     data-pdb="1YCR" data-config='{"mouseControls":"pymol"}'></div>
+```
+
+`mouseControls` also accepts a JSON object with custom bindings. See
+{@link MouseControlPreset} for presets and {@link MouseControlSpec} for custom
+bindings.
+
 PyMOL sessions are supported with `data-href='example.pse'` or an explicit `data-type='pse'`. This loads molecular objects and their saved atom styles. To also restore the saved view, background, surfaces, and annotations, use {@link GLViewer#addPymolSession}; see the [PyMOL session guide](tutorial-pymol_sessions.html).
 
 Classroom support and editing controls are independent. For example,

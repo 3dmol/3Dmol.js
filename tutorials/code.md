@@ -110,6 +110,25 @@ If this has worked, you should see a rather fetching green ball in front of an o
 
 Documentation: [$3Dmol.GLViewer API](GLViewer.html)
 
+### Mouse controls
+
+Set `mouseControls` when creating a viewer to choose a preset or customize mouse
+bindings. Omitting this option, or using `"default"` or `"3dmol"`, preserves the
+existing controls and modifier shortcuts.
+
+```js
+const viewer = $3Dmol.createViewer(element, {
+  backgroundColor: 'white',
+  mouseControls: 'pymol'
+});
+```
+
+See {@link MouseControlPreset} for built-in tool presets and their shortcuts.
+Pass an object instead of a name to customize bindings; {@link MouseControlSpec}
+documents inheritance, validation, and a complete example. The supported actions
+and binding options are described in {@link MouseDragBinding} and
+{@link MouseWheelBinding}.
+
 ### Loading data dynamically
 
 Use `fetch()` to load PDB data from a URL, then pass the text to the viewer. Check the response before using it so that a missing file produces a useful error.
