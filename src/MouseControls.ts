@@ -37,7 +37,7 @@
  * the other tools' selection, editing, menus, or keyboard modes.
  *
  * @example
- * const viewer = $3Dmol.createViewer('gldiv', { mouseControls: 'pymol' });
+ * var viewer = $3Dmol.createViewer('gldiv', { mouseControls: 'chimerax' });
  * viewer.addSphere({radius: 1, color: 'royalblue'});
  * viewer.zoomTo();
  * viewer.render();
@@ -156,7 +156,7 @@ export interface MouseWheelBinding {
  * click/hover callbacks retain their existing behavior.
  *
  * @example
- * const viewer = $3Dmol.createViewer('gldiv', {
+ * var viewer = $3Dmol.createViewer('gldiv', {
  *   mouseControls: {
  *     preset: 'pymol',
  *     drag: [
