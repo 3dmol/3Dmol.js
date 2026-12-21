@@ -1,5 +1,6 @@
 // npm run test:examples:browser (after building the core and UI bundles).
-// The Python examples are executed directly from their README; no network is used.
+// Use --python-mouse to run only Python mouse-control forwarding checks.
+// README examples and regression fixtures use the local Python wrapper; no network is used.
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -193,6 +194,92 @@ async function pythonControls(browser) {
     } finally { await page.close(); }
 }
 
+async function pythonMouseControls(browser) {
+    const custom = {
+        preset: 'none',
+        drag: [{ button: 'primary', modifiers: ['shift'], action: 'translate', sensitivity: 0.5, invert: true }],
+        wheel: 'none'
+    };
+    for (const [example, expectedControls, cells] of [
+        ['mouse-preset', 'pymol', 1], ['mouse-custom-grid', custom, 2]
+    ]) {
+        const exported = pythonExample(example);
+        const libraryURL = JSON.parse(exported.html.match(/loadScriptAsync\(("[^"]+")\)/)?.[1] || 'null');
+        assert.ok(libraryURL, 'Python mouse export should load its configured JavaScript bundle');
+        const page = await browser.newPage();
+        try {
+            const errors = [], requests = [];
+            page.on('pageerror', error => errors.push(error.message));
+            await page.setViewport({ width: 640, height: 400, deviceScaleFactor: 1 });
+            await page.setRequestInterception(true);
+            page.on('request', async request => {
+                requests.push(request.url());
+                if (request.url() === libraryURL) {
+                    await request.respond({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(core) });
+                } else await request.abort();
+            });
+            await page.setContent(exported.html);
+            await page.waitForFunction(id => window['viewer_' + id]?.selectedAtoms({}).length === 2, {}, exported.id);
+            const state = () => page.evaluate(id => {
+                const first = window['viewer_' + id];
+                return (first.getConfig().viewers?.[0] || [first]).map(viewer => ({
+                    controls: viewer.getConfig().mouseControls, atoms: viewer.selectedAtoms({}).length,
+                    view: viewer.getView(), slab: viewer.getSlab()
+                }));
+            }, exported.id);
+            const initial = await state();
+            assert.equal(initial.length, cells);
+            for (const cell of initial) {
+                assert.deepEqual(cell.controls, expectedControls, 'Python mouseControls should reach every viewer config');
+                assert.equal(cell.atoms, 2);
+            }
+            const bounds = await page.evaluate(id => {
+                const rect = window['viewer_' + id].getCanvas().getBoundingClientRect();
+                return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+            }, exported.id);
+            const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            if (cells === 1) {
+                await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+                await page.mouse.wheel({ deltaY: 120 });
+                await settle();
+                const [after] = await state();
+                assert.deepEqual(after.view, initial[0].view, 'Python PyMOL wheel should leave the camera fixed');
+                assert.notEqual(after.slab.far - after.slab.near, initial[0].slab.far - initial[0].slab.near,
+                    'Python PyMOL wheel should change clipping width');
+            } else {
+                async function dragCell(index, shift) {
+                    const x = bounds.x + bounds.width * (index + 0.5) / cells;
+                    const y = bounds.y + bounds.height / 2;
+                    await page.mouse.move(x, y);
+                    if (shift) await page.keyboard.down('Shift');
+                    try {
+                        await page.mouse.down();
+                        await page.mouse.move(x + 30, y + 15, { steps: 3 });
+                        await page.mouse.up();
+                    } finally { if (shift) await page.keyboard.up('Shift'); }
+                    await settle();
+                    return state();
+                }
+                await dragCell(0, false);
+                assert.deepEqual(await state(), initial, 'Unbound primary drag should remain disabled after Python export');
+                let before = initial;
+                for (let index = 0; index < cells; index++) {
+                    const after = await dragCell(index, true);
+                    assert.ok(after[index].view[0] < before[index].view[0],
+                        'Custom inverted Shift-primary drag should pan the targeted grid cell');
+                    assert.deepEqual(after[index].view.slice(3), before[index].view.slice(3), 'Custom pan should preserve zoom and rotation');
+                    assert.deepEqual(after[index].slab, before[index].slab);
+                    assert.deepEqual(after[1 - index], before[1 - index], 'Unlinked Python grid cells should navigate independently');
+                    before = after;
+                }
+            }
+            assert.deepEqual(requests, [libraryURL], 'Mouse fixtures should load only the intercepted local bundle');
+            assert.deepEqual(errors, []);
+        } finally { await page.close(); }
+    }
+    console.log('Python mouse controls: named preset, custom grid bindings, and native independent navigation passed.');
+}
+
 async function viewerLifecycle(browser) {
     const page = await browser.newPage();
     try {
@@ -332,10 +419,17 @@ async function reusedViewerBackground(browser) {
 }
 
 (async () => {
+    const args = process.argv.slice(2);
+    assert.ok(args.length === 0 || (args.length === 1 && args[0] === '--python-mouse'), 'Usage: browser.cjs [--python-mouse]');
     const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox', '--enable-unsafe-swiftshader'] });
     try {
+        if (args[0] === '--python-mouse') {
+            await pythonMouseControls(browser);
+            return;
+        }
         await pythonGrid(browser);
         await pythonControls(browser);
+        await pythonMouseControls(browser);
         await viewerLifecycle(browser);
         await reusedViewerBackground(browser);
     } finally { await browser.close(); }

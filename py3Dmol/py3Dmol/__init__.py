@@ -57,7 +57,7 @@ class view(object):
        https://3dmol.org/doc/GLViewer.html
     '''
     def __init__(self,query='',width=640,height=480,viewergrid=None,data=None,style=None,linked=True,options=dict(),format=None,js=None,
-                 edit=False,trajectory=False,learning=False,ui_js=None):
+                 edit=False,trajectory=False,learning=False,ui_js=None,mouseControls=None):
         '''Create a 3Dmol.js view.
             width -- container width in pixels (int) or a CSS dimension string
             height -- container height in pixels (int) or a CSS dimension string
@@ -77,8 +77,14 @@ class view(object):
                         The server defaults to https://3dmol.csb.pitt.edu.
             ui_js -- optional UI bundle URL, otherwise inferred alongside js;
                      use matching core and UI builds when overriding either URL
-            Controls require a single viewer (viewergrid=(1,1) is also supported).
+            mouseControls -- mouse-navigation preset name or a JSON-serializable
+                             binding dictionary; None keeps the default controls.
+                             Applies to every cell when viewergrid is used.
+            Editing, trajectory, and classroom controls require a single viewer
+            (viewergrid=(1,1) is also supported).
             Python queues commands; classroom events do not call back into Python.'''
+        if mouseControls is not None and not isinstance(mouseControls, (str, dict)):
+            raise TypeError('mouseControls must be a preset name or a configuration dictionary')
         if not isinstance(learning, (bool, dict)):
             raise TypeError('learning must be a boolean or a configuration dictionary')
         if isinstance(learning, dict):
@@ -103,6 +109,10 @@ class view(object):
         # Escape '<' so a session identifier or URL cannot close the script tag.
         ui_config = json.dumps({'edit': bool(edit), 'trajectory': bool(trajectory),
                                 'learning': learning}).replace('<', '\\u003c')
+        viewer_config = {'backgroundColor': 'white'}
+        if mouseControls is not None:
+            viewer_config['mouseControls'] = mouseControls
+        viewer_config_js = json.dumps(viewer_config, allow_nan=False).replace('<', '\\u003c')
         divid = "3dmolviewer_UNIQUEID"
         warnid = "3dmolwarning_UNIQUEID"
         self.uniqueid = None
@@ -198,11 +208,11 @@ viewer_ready_UNIQUEID.catch(function(error) {
             if len(viewergrid) != 2:
                 raise ValueError("Incorrectly formated viewergrid arguments.  Must specify rows x columns",viewergrid)
             self.startjs += "var viewergrid_UNIQUEID = null;\n";
-            self.startjs += 'viewergrid_UNIQUEID = $3Dmol.createViewerGrid(document.getElementById("%s"),{rows: %d, cols: %d, control_all: %s},{backgroundColor:"white"});\n' % (divid, viewergrid[0],viewergrid[1],'true' if linked else 'false')
+            self.startjs += 'viewergrid_UNIQUEID = $3Dmol.createViewerGrid(document.getElementById("%s"),{rows: %d, cols: %d, control_all: %s},%s);\n' % (divid, viewergrid[0],viewergrid[1],'true' if linked else 'false',viewer_config_js)
             self.startjs += "viewer_UNIQUEID = viewergrid_UNIQUEID[0][0];\n"
             self.viewergrid = viewergrid
         else:
-            self.startjs += 'viewer_UNIQUEID = $3Dmol.createViewer(document.getElementById("%s"),{backgroundColor:"white"});\n' % divid
+            self.startjs += 'viewer_UNIQUEID = $3Dmol.createViewer(document.getElementById("%s"),%s);\n' % (divid,viewer_config_js)
         if query:
             if viewergrid:
                 for r in range(viewergrid[0]):

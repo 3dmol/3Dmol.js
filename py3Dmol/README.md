@@ -87,6 +87,14 @@ to the API documentation you use. The library is loaded once per page, so changi
 `js` on a later view does not replace an already loaded library.
 
 
+Mouse controls
+--------------
+
+Pass `mouseControls` when creating a view to choose a preset or customize mouse
+bindings. See [MouseControlSpec](https://3dmol.org/doc/MouseControlSpec.html) for custom
+binding rules and the available presets. 
+
+
 Editing, trajectory, and classroom controls
 -------------------------------------------
 

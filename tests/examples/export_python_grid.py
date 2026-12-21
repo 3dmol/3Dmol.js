@@ -1,4 +1,4 @@
-"""Execute a marked README example using this checkout's Python wrapper."""
+"""Export README examples and regression fixtures with the local Python wrapper."""
 import json
 from pathlib import Path
 import re
@@ -13,7 +13,7 @@ match = re.search(
     r"<!-- example: " + re.escape(example) + r" -->\s*```python\n(.*?)\n```",
     readme.read_text(encoding="utf-8"), re.DOTALL,
 )
-if not match and example != "query-update":
+if not match and example not in ("query-update", "mouse-preset", "mouse-custom-grid"):
     raise RuntimeError(f"The {example} README example is missing")
 
 # Exercise the local source without requiring an installed Python distribution.
@@ -27,6 +27,24 @@ with patch("importlib.metadata.version", return_value="0+example-test"), \
         # Additional regression: notebook updates must wait for query downloads.
         import py3Dmol
         view = py3Dmol.view(query="url:https://example.test/atoms.xyz", edit=True)
+        namespace = {"py3Dmol": py3Dmol, "view": view, "html": view.write_html()}
+    elif example in ("mouse-preset", "mouse-custom-grid"):
+        import py3Dmol
+        controls = "pymol" if example == "mouse-preset" else {
+            "preset": "none",
+            "drag": [{"button": "primary", "modifiers": ["shift"],
+                      "action": "translate", "sensitivity": 0.5, "invert": True}],
+            "wheel": "none",
+        }
+        grid = (1, 2) if example == "mouse-custom-grid" else None
+        view = py3Dmol.view(width=600, height=300, viewergrid=grid,
+                           linked=False, mouseControls=controls)
+        view.addModel("2\nMouse controls\nC -1 0 0\nO 1 0 0\n", "xyz")
+        view.setStyle({"sphere": {"radius": 0.6}})
+        view.setBackgroundColor("white")
+        view.zoomTo()
+        view.setSlab(-50, 50)
+        view.render()
         namespace = {"py3Dmol": py3Dmol, "view": view, "html": view.write_html()}
     else:
         exec(compile(match.group(1), str(readme), "exec"), namespace)

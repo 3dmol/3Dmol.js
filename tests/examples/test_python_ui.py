@@ -4,6 +4,7 @@ Run with Python's standard library; neither an installed py3Dmol distribution
 nor IPython is required. Browser behavior is covered by browser.cjs.
 """
 from html.parser import HTMLParser
+from copy import deepcopy
 import importlib.util
 import json
 from pathlib import Path
@@ -50,6 +51,82 @@ def bundle_urls(html):
     """Read script requests without depending on a particular release number."""
     return [json.JSONDecoder().raw_decode(html[match.end():])[0]
             for match in re.finditer(r"\bloadScriptAsync\(\s*", html)]
+
+
+def viewer_config(html):
+    """Read ViewerSpec from createViewer's second or createViewerGrid's third argument."""
+    match = re.search(r"\$3Dmol\.createViewer(Grid)?\(document\.getElementById\([^)]*\),\s*", html)
+    serialized = html[match.end():]
+    if match[1]:
+        serialized = re.sub(r"^\{[^}]*\},\s*", "", serialized, count=1)
+    return json.JSONDecoder().raw_decode(serialized)[0]
+
+
+class PythonMouseControlOptions(unittest.TestCase):
+    def test_omitted_none_and_default_keep_existing_viewer_defaults(self):
+        for grid in (None, (2, 2)):
+            for options in ({}, {"mouseControls": None}, {"mouseControls": "default"}):
+                with self.subTest(grid=grid, options=options):
+                    html = py3Dmol.view(viewergrid=grid, **options).write_html()
+                    expected = {"backgroundColor": "white"}
+                    if options.get("mouseControls") is not None:
+                        expected["mouseControls"] = options["mouseControls"]
+                    self.assertEqual(viewer_config(html), expected)
+                    self.assertEqual(len(bundle_urls(html)), 1)
+                    self.assertIsNone(controls_config(html))
+
+    def test_presets_and_custom_bindings_round_trip_without_mutating_inputs(self):
+        custom = {"preset": "pymol", "drag": [{"button": "primary",
+                  "modifiers": ["shift"], "action": "translate", "sensitivity": 0.25}],
+                  "wheel": [{"modifiers": ["alt"], "action": "zoom", "invert": True}]}
+        for grid in (None, (2, 3)):
+            for controls in ("chimerax", custom):
+                with self.subTest(grid=grid, controls=controls):
+                    original = deepcopy(controls)
+                    html = py3Dmol.view(mouseControls=controls, viewergrid=grid, linked=False).write_html()
+                    self.assertEqual(viewer_config(html), {"backgroundColor": "white", "mouseControls": original})
+                    self.assertEqual(controls, original)
+
+    def test_model_and_download_options_stay_separate_from_viewer_options(self):
+        options = {"keepH": True, "assignBonds": False}
+        for grid in (None, (2, 2)):
+            for source in ({"query": "pdb:1ubq"}, {"data": "1\n\nC 0 0 0", "format": "xyz"}):
+                with self.subTest(grid=grid, source=source):
+                    html = py3Dmol.view(viewergrid=grid, mouseControls="jmol", options=options, **source).write_html()
+                    self.assertEqual(viewer_config(html), {"backgroundColor": "white", "mouseControls": "jmol"})
+                    calls = list(re.finditer(r"(?:\.addModel|\$3Dmol\.download)\([^,]*,\s*[^,]*,\s*", html))
+                    self.assertEqual(len(calls), 4 if grid else 1)
+                    for call in calls:
+                        self.assertEqual(json.JSONDecoder().raw_decode(html[call.end():])[0], options)
+        self.assertEqual(options, {"keepH": True, "assignBonds": False})
+
+    def test_mouse_controls_cannot_close_the_inline_script(self):
+        text = 'Preset "A" \\ line\n</script><script>unexpected()</script>'
+        for grid in (None, (1, 2)):
+            for controls in (text, {"preset": text}):
+                with self.subTest(grid=grid, controls=controls):
+                    html = py3Dmol.view(viewergrid=grid, mouseControls=controls).write_html()
+                    self.assertEqual(viewer_config(html)["mouseControls"], controls)
+                    tags = ScriptTags()
+                    tags.feed(html)
+                    self.assertEqual((tags.starts, tags.ends), (1, 1))
+
+    def test_invalid_mouse_controls_types_fail_before_display(self):
+        for value in (True, False, 0, 1.5, [], ("pymol",), {"pymol"}, object()):
+            with self.subTest(value=value), self.assertRaises(TypeError):
+                py3Dmol.view(mouseControls=value)
+
+    def test_mouse_controls_require_finite_json_serializable_data(self):
+        for value in (object(), {"shift"}, lambda: None):
+            with self.subTest(value=value), self.assertRaises(TypeError):
+                py3Dmol.view(mouseControls={"drag": value})
+        for value in (float("nan"), float("inf"), -float("inf")):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                py3Dmol.view(mouseControls={"drag": [{"button": "primary", "action": "zoom", "sensitivity": value}]})
+        circular = {}
+        circular["drag"] = circular
+        with self.assertRaises(ValueError):
+            py3Dmol.view(mouseControls=circular)
 
 
 class PythonUIOptions(unittest.TestCase):
