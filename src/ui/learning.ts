@@ -29,6 +29,8 @@ export interface LearningConfig {
     clientURL?: string;
     /** Optional Socket.IO-compatible factory, useful when the host already manages dependencies. */
     socketFactory?: (server: string, options: any) => any;
+    /** Hide unavailable classroom controls and log connection failures only to the console. */
+    hideOnConnectionError?: boolean;
     /** Host application hooks; ordinary embedded viewers do not need an adapter. */
     adapter?: LearningAdapter;
 }
@@ -97,6 +99,7 @@ export class LearningSession {
     private activation = 0;
     private instructorRequested = false;
     private disposed = false;
+    private connectionError?: Error;
     private userActivated = false;
     private watching = true;
     private revision = 0;
@@ -201,7 +204,7 @@ export class LearningSession {
             e.preventDefault(); e.stopPropagation();
             this.place(this.element.offsetLeft + delta[0] * (e.shiftKey ? 1 : 10), this.element.offsetTop + delta[1] * (e.shiftKey ? 1 : 10));
         });
-        this.ready = this.connect(); this.ready.catch(error => this.showError(error));
+        this.ready = this.connect(); this.ready.catch(error => this.connectionFailed(error));
     }
 
     private get state(): StateManager { return this.adapter.getManager?.() || this.initialState; }
@@ -219,24 +222,26 @@ export class LearningSession {
             this.socket.on(event, guarded); this.cleanups.push(() => this.socket?.off?.(event, guarded));
         };
         on('connect', () => {
+            this.connectionError = undefined;
             this.errorText.hidden = true;
+            this.renderRole();
             if (this.config.mode === 'hidden' && this.watching) this.socket.emit('watch session event', { name: this.room() });
             if (this.role !== 'idle' && this.name) this.socket.emit('reconnection', { name: this.name, secret: this.secret, sid: this.member });
             this.sendPending();
             if (!this.dialog.hidden && this.role === 'idle') this.checkName();
         });
         on('disconnect', () => {
+            const creating = this.pending === 'create';
             if (this.pending) {
-                const creating = this.pending === 'create';
                 this.activation++; this.pending = null; this.pendingSent = false; this.name = null; this.renderRole();
-                if (creating) this.showError(new Error('The classroom connection was interrupted. Try starting the classroom again.'));
             }
+            if (creating || this.config.hideOnConnectionError) this.connectionFailed(new Error('The classroom connection was interrupted. Try starting the classroom again.'));
         });
         on('connect_error', error => {
             if (this.pending) {
                 this.activation++; this.pending = null; this.pendingSent = false; this.name = null; this.renderRole();
             }
-            this.showError(new Error(`Classroom connection failed: ${error?.message || error}`));
+            this.connectionFailed(new Error(`Classroom connection failed: ${error?.message || error}`));
         });
         on('session available', message => {
             if (this.config.mode === 'hidden' && this.watching && !this.instructorRequested && message?.name === this.room() && this.role === 'idle' && !this.pending) this.join(message.name).catch(error => this.showError(error));
@@ -298,12 +303,12 @@ export class LearningSession {
 
     /** Open the classroom connection dialog. */
     open(): void {
-        if (this.disposed) return;
+        if (this.disposed || this.connectionError) return;
         this.userActivated = true; this.dialog.hidden = false; this.button.hidden = true; this.checkName();
     }
     /** Queue an instructor creation request; omitted names use the configured session. */
     async start(name = this.config.session || this.room()): Promise<void> {
-        if (this.disposed || this.role !== 'idle' || this.pending) return;
+        if (this.disposed || this.connectionError || this.role !== 'idle' || this.pending) return;
         if (!name.trim()) throw new Error('A classroom name is required.');
         const activation = ++this.activation;
         this.userActivated = true; this.instructorRequested = true;
@@ -323,7 +328,7 @@ export class LearningSession {
     }
     /** Queue a request to join an existing instructor session. */
     async join(name = this.config.session || this.room()): Promise<void> {
-        if (this.disposed || this.role !== 'idle' || this.pending) return;
+        if (this.disposed || this.connectionError || this.role !== 'idle' || this.pending) return;
         if (!name.trim()) throw new Error('A classroom name is required.');
         const activation = ++this.activation;
         this.instructorRequested = false; this.pending = 'join'; this.pendingSent = false; this.name = name; this.renderRole();
@@ -352,6 +357,8 @@ export class LearningSession {
     }
     /** Return idle, instructor, or student. */
     getRole(): LearningRole { return this.role; }
+    /** Whether the classroom controls are available after connection setup. */
+    isAvailable(): boolean { return !this.disposed && !this.connectionError; }
     /** Permanently release sockets, subscriptions, DOM, shortcuts, and query markers. */
     destroy(): void {
         if (this.disposed) return;
@@ -370,14 +377,33 @@ export class LearningSession {
         action.catch(error => this.showError(error));
     }
     private renderRole(): void {
+        this.element.hidden = !!this.connectionError;
+        if (this.connectionError) {
+            this.button.hidden = this.dialog.hidden = true;
+            return;
+        }
         this.connectPanel.hidden = this.role !== 'idle' || !!this.pending; this.controls.hidden = this.role !== 'instructor'; this.monitor.hidden = this.role !== 'student';
         this.status.hidden = !this.pending;
         this.status.textContent = this.pending === 'create' ? 'Starting classroom...' : 'Joining classroom...';
         this.heading.textContent = this.name || 'Classroom';
         if (this.role === 'idle' && !this.userActivated) this.hide(); else { this.dialog.hidden = false; this.button.hidden = true; }
     }
+    private connectionFailed(error: Error): void {
+        if (this.disposed) return;
+        if (!this.config.hideOnConnectionError) { this.showError(error); return; }
+        this.connectionError = error;
+        this.errorText.hidden = true;
+        if (this.role === 'idle') {
+            this.userActivated = false;
+            this.adapter.roleChanged?.(null, false);
+        }
+        this.renderRole();
+        console.warn(error.message || String(error));
+    }
     private showError(error: Error): void {
         if (this.disposed) return;
+        // A rejected client load can also reach a pending start/join action.
+        if (error === this.connectionError) return;
         this.errorText.textContent = error.message || String(error); this.errorText.hidden = false;
         if (this.config.mode !== 'hidden' || this.role !== 'idle' || this.userActivated) {
             this.dialog.hidden = false; this.button.hidden = true;

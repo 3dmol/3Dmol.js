@@ -207,3 +207,76 @@ test('hidden connection failures stay unobtrusive until the instructor activates
     c.session.leave();c.receive('connect_error',new Error('Still unavailable'));expect(dialog.hidden).toBe(true);
     c.session.open();expect(dialog.hidden).toBe(false);expect(dialog.textContent).toContain('Still unavailable');
 });
+
+describe('optional classroom controls when the connection is unavailable',()=>{
+    let warning;
+    beforeEach(()=>{warning=jest.spyOn(console,'warn').mockImplementation(()=>{});});
+    afterEach(()=>{warning.mockRestore();});
+    const expectUnavailable=c=>{
+        expect(c.session.isAvailable()).toBe(false);
+        expect(c.session.element.hidden).toBe(true);
+        expect(c.session.element.querySelector('.molui-learning-launch').hidden).toBe(true);
+        expect(c.session.element.querySelector('.molui-learning-dialog').hidden).toBe(true);
+        expect(c.session.element.querySelector('[role=alert]').hidden).toBe(true);
+    };
+
+    test.each(['connect_error','disconnect'])('%s hides controls without reporting a viewer error and reconnect restores the button',async(event)=>{
+        const showError=jest.fn();
+        const c=fixture({hideOnConnectionError:true,session:'lesson',adapter:{showError}});
+        await c.session.ready;c.session.open();
+        expect(c.session.element.querySelector('.molui-learning-dialog').hidden).toBe(false);
+        c.socket.connected=false;c.receive(event,new Error('Server unavailable'));
+        expectUnavailable(c);expect(showError).not.toHaveBeenCalled();
+        c.session.open();expectUnavailable(c);
+        c.session.leave();expectUnavailable(c);
+        c.session.open();expectUnavailable(c);
+        expect(warning).toHaveBeenCalled();expect(showError).not.toHaveBeenCalled();
+        c.socket.connected=true;c.receive('connect');
+        expect(c.session.isAvailable()).toBe(true);
+        expect(c.session.element.hidden).toBe(false);
+        expect(c.session.element.querySelector('.molui-learning-launch').hidden).toBe(false);
+        expect(c.session.element.querySelector('.molui-learning-dialog').hidden).toBe(true);
+        c.session.element.querySelector('.molui-learning-launch').click();
+        expect(c.session.element.querySelector('.molui-learning-dialog').hidden).toBe(false);
+        expect(c.session.element.querySelector('[role=alert]').hidden).toBe(true);
+    });
+
+    test.each(['error','timeout'])('client script %s removes classroom controls without notifying the host',async(failure)=>{
+        const showError=jest.fn();
+        const c=fixture({hideOnConnectionError:true,session:'lesson',adapter:{showError}},undefined,true);
+        const readiness=expect(c.session.ready).rejects.toThrow(failure==='error'
+            ? 'Unable to load the classroom connection.' : 'Loading the classroom connection timed out.');
+        c.session.open();
+        const script=dom.window.document.querySelector('script[src*="socket.io"]');
+        if(failure==='error')script.onerror();else jest.advanceTimersByTime(15000);
+        await readiness;await settle();
+        expectUnavailable(c);expect(showError).not.toHaveBeenCalled();
+        expect(warning).toHaveBeenCalled();expect(script.isConnected).toBe(false);
+        c.session.leave();c.session.open();expectUnavailable(c);
+    });
+
+    test('a client failure during a shortcut activation cannot reopen an error dialog',async()=>{
+        const showError=jest.fn();
+        const c=fixture({mode:'hidden',session:'lesson',hideOnConnectionError:true,adapter:{showError}},undefined,true);
+        const readiness=expect(c.session.ready).rejects.toThrow('Unable to load');
+        c.container.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'i',ctrlKey:true,altKey:true,bubbles:true}));
+        expect(c.session.element.querySelector('.molui-learning-dialog').hidden).toBe(false);
+        dom.window.document.querySelector('script[src*="socket.io"]').onerror();
+        await readiness;await settle();
+        expectUnavailable(c);expect(c.session.getRole()).toBe('idle');
+        expect(showError).not.toHaveBeenCalled();
+        expect(c.socket.emit.mock.calls.some(([event])=>event==='create session event')).toBe(false);
+    });
+
+    test('an available server still reports a classroom name collision',async()=>{
+        const showError=jest.fn();
+        const c=fixture({session:'lesson',hideOnConnectionError:true,adapter:{showError}});
+        await c.session.start();c.receive('create session response',0);
+        expect(c.session.element.hidden).toBe(false);
+        expect(c.session.element.querySelector('.molui-learning-dialog').hidden).toBe(false);
+        const alert=c.session.element.querySelector('[role=alert]');
+        expect(alert.hidden).toBe(false);expect(alert.textContent).toContain('name is already in use');
+        expect(showError).toHaveBeenCalledWith(expect.objectContaining({message:expect.stringContaining('name is already in use')}));
+        expect(warning).not.toHaveBeenCalled();
+    });
+});

@@ -73,14 +73,20 @@ async function fixture(options = {}) {
         destroy() { this.ui.element.isConnected = false; }
     }
     class LearningSession {
-        ready = Promise.resolve();
+        constructor(_state, config) {
+            this.config = config;
+            this.ready = options.clientError ? Promise.reject(options.clientError) : Promise.resolve();
+            // The real optional controller handles and logs client-load failures.
+            this.ready.catch(() => {});
+        }
+        isAvailable = () => options.available !== false;
         join = name => win.joinSession(name);
         leave = () => win.leaveViewerSession();
         destroy = () => this.leave();
     }
     const app = createApp({ window: win, viewer, library: { StateManager, LearningSession } });
     await app.ready;
-    app.sessionChanged('Classroom', true);
+    if (options.followSession !== false) app.sessionChanged('Classroom', true);
     return {
         app, viewer, win, frames, applied, message,
         connectedControls: () => controls.filter(element => element.isConnected).length,
@@ -195,6 +201,22 @@ describe('classroom state updates', () => {
         current.app.sessionChanged(null, false);
         expect(current.app.state.getControls()).toEqual({ edit: true, trajectory: true });
         expect(current.app.state.ui.element.hidden).toBe(false);
+    });
+
+    test.each([
+        ['client load rejection', { clientError: new Error('Unable to load classroom client') }],
+        ['unavailable transport', { available: false }]
+    ])('a direct session URL remains editable without a warning after %s', async (_failure, options) => {
+        current = await fixture({ ...options, url: 'https://example.test/viewer.html?session=Classroom', followSession: false });
+        expect(current.app.learning.config.hideOnConnectionError).toBe(true);
+        expect(current.win.joinSession).not.toHaveBeenCalled();
+        expect(current.message.hidden).toBe(true);
+        expect(current.message.textContent).toBe('');
+        expect(current.app.state.getControls()).toEqual({ edit: true, trajectory: true });
+        expect(current.app.state.ui.element.hidden).toBe(false);
+        expect(current.connectedControls()).toBe(1);
+        expect(current.app.getSnapshot().session).toBeUndefined();
+        await expect(current.app.enableSessions()).resolves.toBeUndefined();
     });
 
     test('reapplies cached appearance when only compact model coordinates change', async () => {

@@ -99,6 +99,7 @@ const server = http.createServer((request, response) => {
         const page = await browser.newPage();
         page.setDefaultNavigationTimeout(60000);
         const errors = [], unexpectedRequests = [], fallbackRequests = [];
+        let failClassroomClient = false;
         page.on('pageerror', error => errors.push(error.message));
         await page.setViewport({ width: 1100, height: 760 });
         await page.setRequestInterception(true);
@@ -109,6 +110,7 @@ const server = http.createServer((request, response) => {
                 return void request.respond({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(path.join(root, 'node_modules/jquery/dist/jquery.min.js')) });
             }
             if (/socket\.io(?:\.min)?\.js$/.test(url.pathname)) {
+                if (failClassroomClient) return void request.abort();
                 return void request.respond({ status: 200, contentType: 'text/javascript', body: sessionSocket });
             }
             if (url.hostname === 'files.rcsb.org') {
@@ -166,6 +168,40 @@ const server = http.createServer((request, response) => {
             return first;
         };
 
+        // Optional classroom outages must not interrupt the molecular viewer.
+        await navigate('?pdb=1YCR&style=stick');
+        await page.evaluate(async () => {
+            const atoms = viewerApp.viewer.selectedAtoms({}).length;
+            __sessionHandlers.connect_error(new Error('Classroom offline'));
+            const classroom = viewerApp.learning.element;
+            if (!classroom.hidden || !classroom.querySelector('.molui-learning-launch').hidden
+                || !classroom.querySelector('.molui-learning-dialog').hidden
+                || !document.getElementById('viewer-message').hidden) throw new Error('Classroom outage displayed a warning or icon');
+            if (!atoms || viewerApp.viewer.selectedAtoms({}).length !== atoms) throw new Error('Classroom outage changed the model');
+            // Loading a direct room URL after a failed connection must not lock
+            // the standalone controls or surface the error as a URL failure.
+            await viewerApp.loadURL('?session=Unavailable');
+            if (!viewerApp.state.getControls().edit || viewerApp.state.ui.element.hidden
+                || !document.getElementById('viewer-message').hidden) throw new Error('Unavailable classroom left the viewer locked or warned');
+            __sessionHandlers.connect();
+            if (classroom.hidden || classroom.querySelector('.molui-learning-launch').hidden
+                || !classroom.querySelector('.molui-learning-dialog').hidden) throw new Error('Classroom recovery did not restore its icon quietly');
+        });
+        failClassroomClient = true;
+        for (const query of ['', '?session=Unavailable']) {
+            await page.goto(origin + '/viewer.html' + query, { waitUntil: 'domcontentloaded' });
+            await page.waitForFunction(() => !!window.viewerApp?.learning);
+            await page.evaluate(async () => {
+                await viewerApp.ready;
+                await viewerApp.learning.ready.catch(() => {});
+                if (!viewerApp.learning.element.hidden || !document.getElementById('viewer-message').hidden
+                    || !viewerApp.state.getControls().edit || viewerApp.state.ui.element.hidden) {
+                    throw new Error('Classroom client-load failure displayed a warning, icon, or locked viewer');
+                }
+            });
+        }
+        failClassroomClient = false;
+
         // Every actual URL linked by the tutorial is loaded through viewer.html.
         for (const example of examples) {
             const query = new URL(example, origin + '/viewer.html').search;
@@ -211,6 +247,33 @@ const server = http.createServer((request, response) => {
             if (process.env.UI_SCREENSHOTS && example === examples[0]) await page.screenshot({ path: '/tmp/3dmol-viewer-url-example.png' });
         }
 
+        // UI-generated links omit settings that the loader can reconstruct.
+        // Loading one after a customized scene must still restore its defaults.
+        await navigate('?pdb=1YCR&style=cartoon&select=chain:B&style=stick&labelres=fontSize:14');
+        await page.evaluate(() => viewerApp.state.addSurface(1, { color: 'red' }, { index: [0, 1] }));
+        const compactDefaults = await page.evaluate(() => ({ snapshot: viewerApp.getSnapshot(), url: viewerApp.syncURL() }));
+        assert.deepEqual(compactDefaults.snapshot.models, [{ kind: 'pdb', value: '1YCR' }]);
+        assert.deepEqual(Object.keys(compactDefaults.snapshot.view).sort(), ['camera', 'slab']);
+        assert.ok(compactDefaults.snapshot.selections.every(entry => entry.name === undefined && entry.hidden === undefined
+            && entry.additive === undefined && entry.labelFrame === undefined && entry.styles.every(style => style.hidden === undefined)),
+        'Default selection settings should not be repeated in the URL');
+        assert.equal(compactDefaults.snapshot.selections[0].labelsEnabled, undefined);
+        assert.equal(compactDefaults.snapshot.selections[1].labelsEnabled, true);
+        assert.equal(compactDefaults.snapshot.surfaces[0].name, undefined);
+        assert.equal(compactDefaults.snapshot.surfaces[0].calculationSpec, undefined);
+        assert.equal(compactDefaults.snapshot.surfaces[0].frame, undefined);
+        await page.evaluate(async url => {
+            viewerApp.state.setViewSettings({ background: '#000066', backgroundAlpha: 0.4, projection: 'orthographic', transparencyMode: 'weighted', depthPeelLayers: 5 });
+            await viewerApp.state.ui.setTrajectorySettings({ fps: 24, loop: false });
+            await viewerApp.loadURL(url);
+        }, compactDefaults.url);
+        assert.deepEqual(await page.evaluate(() => viewerApp.state.getViewSettings()), {
+            background: '#ffffff', backgroundAlpha: 1, projection: 'perspective', transparencyMode: 'single', depthPeelLayers: 2
+        }, 'Omitted view defaults inherited settings from the previous scene');
+        assert.deepEqual(await page.evaluate(() => viewerApp.state.ui.getTrajectorySettings()), { fps: 10, loop: true, playing: false, frame: 0 });
+        assert.deepEqual(await page.evaluate(() => viewerApp.getSnapshot()), compactDefaults.snapshot,
+            'Compact default settings did not survive restoration');
+
         await navigate('?url=tests/test_structs/benzene.sdf.gz&style=stick');
         assert.equal(await page.evaluate(() => viewerApp.viewer.selectedAtoms({}).length), 12, 'Compressed relative URL did not load');
         await navigate('?cid=241&style=stick');
@@ -219,6 +282,17 @@ const server = http.createServer((request, response) => {
         assert.ok(await page.evaluate(() => viewerApp.viewer.selectedAtoms({}).length > 100), 'CIF URL did not load');
         await navigate('?mmtf=1YCR&style=cartoon');
         assert.ok(await page.evaluate(() => viewerApp.viewer.selectedAtoms({}).length > 100), 'Legacy MMTF identifier alias did not load');
+        for (const frames of [false, true]) {
+            await navigate('?url=tests/parsers_tests/fixtures/styled-session.pse' + (frames ? '&frames=true' : ''));
+            const savedPSE = await page.evaluate(() => ({ source: viewerApp.getSnapshot().models[0],
+                atoms: viewerApp.viewer.selectedAtoms({}).map(atom => ({ x: atom.x, y: atom.y, z: atom.z, color: atom.color, style: atom.style })) }));
+            assert.equal(savedPSE.source.format, undefined, 'PSE paths should omit their inferred format');
+            assert.equal(savedPSE.source.frames, frames ? true : undefined, 'PSE frame loading must use its own default');
+            await page.evaluate(() => viewerApp.loadURL(viewerApp.syncURL()));
+            assert.equal(await page.evaluate(() => viewerApp.viewer.getNumFrames()), frames ? 2 : 1, 'PSE frame choice changed on restoration');
+            assert.deepEqual(await page.evaluate(() => viewerApp.viewer.selectedAtoms({}).map(atom => ({ x: atom.x, y: atom.y, z: atom.z, color: atom.color, style: atom.style }))), savedPSE.atoms,
+                'Compact PSE source changed saved coordinates or appearance');
+        }
         await navigate('?url=tests/test_structs/benzene-homo.cube&style=stick');
         assert.equal(await page.evaluate(() => viewerApp.viewer.selectedAtoms({}).length), 12, 'Supported CUBE structure URL did not load');
         await page.evaluate(() => viewerApp.loadURL(viewerApp.syncURL()));
@@ -234,6 +308,12 @@ const server = http.createServer((request, response) => {
         assert.equal(await page.evaluate(() => viewerApp.viewer.selectedAtoms({}).length), detectedProtein, 'Detected extensionless source did not survive share/restore');
         await navigate('?url=trajectory-without-extension&style=stick');
         assert.equal(await page.evaluate(() => viewerApp.viewer.getNumFrames()), 2, 'Extensionless XYZ trajectory was not detected from its contents');
+        await navigate('?url=frames.xyz&type=xyz&frames=false&style=stick');
+        const singleFrameSource = await page.evaluate(() => viewerApp.getSnapshot().models[0]);
+        assert.equal(singleFrameSource.format, undefined, 'An inferred structure format should be omitted');
+        assert.equal(singleFrameSource.frames, false, 'An explicit single-frame override must be retained');
+        await page.evaluate(() => viewerApp.loadURL(viewerApp.syncURL()));
+        assert.equal(await page.evaluate(() => viewerApp.viewer.getNumFrames()), 1, 'Single-frame override was lost on restoration');
         await navigate('?url=literal+structure.xyz&style=stick');
         assert.equal(await page.evaluate(() => viewerApp.getSnapshot().models[0].value), 'literal+structure.xyz', 'A literal plus in a legacy source URL was changed to a space');
         assert.equal(await page.evaluate(() => viewerApp.viewer.selectedAtoms({}).length), 2, 'Literal-plus source path did not load');
@@ -245,6 +325,9 @@ const server = http.createServer((request, response) => {
         assert.ok(await page.evaluate(() => viewerApp.viewer.selectedAtoms({}).length > 100), 'CIF proxy fallback did not load after the PDB proxy failed');
         assert.deepEqual(proxyRequests.filter(url => /\/9ZZY\./.test(url || '')).map(url => new URL(url).pathname),
             ['/view/9ZZY.pdb', '/view/9ZZY.cif'], 'PDB fallback did not try both PDB and CIF through the proxy');
+        assert.equal(await page.evaluate(() => viewerApp.getSnapshot().models[0].format), 'cif', 'A PDB source must retain its CIF fallback format');
+        await page.evaluate(() => viewerApp.loadURL(viewerApp.syncURL()));
+        assert.ok(await page.evaluate(() => viewerApp.viewer.selectedAtoms({}).length > 100), 'CIF fallback did not survive compact sharing');
         await navigate('?pdb=1YCR&select=chain:B&style=%7B%7D');
         await page.evaluate(() => {
             if (viewerApp.viewer.selectedAtoms({ chain: 'B' }).some(atom => Object.keys(atom.style).length)) throw new Error('Explicit empty style did not clear atoms');
@@ -274,12 +357,42 @@ const server = http.createServer((request, response) => {
         });
         await navigate(surfaceQuery);
         const originalSurfaceColors = await surfaceColors();
+        assert.equal(await page.evaluate(() => viewerApp.getSnapshot().surfaces[0].atomColors), undefined,
+            'Default surface colors should be reconstructed from the model source');
+        // Old links contain full color arrays even for an ordinary default surface.
+        await page.evaluate(async () => {
+            const snapshot = viewerApp.getSnapshot();
+            snapshot.surfaces[0].atomColors = [{ model: 0, colors: viewerApp.viewer.selectedAtoms({}).map(atom => atom.color) }];
+            await viewerApp.loadURL(ViewerURL.serialize(snapshot, location.href));
+            if (viewerApp.getSnapshot().surfaces[0].atomColors) throw new Error('Redundant colors in an old URL were retained');
+        });
+        assert.deepEqual(await surfaceColors(), originalSurfaceColors, 'Removing redundant old surface colors changed geometry colors');
         await navigate(surfaceQuery + '&colorbyelement=colorscheme:greenCarbon');
         assert.deepEqual(await surfaceColors(), originalSurfaceColors, 'Later atom coloring changed an earlier surface');
+        assert.ok(await page.evaluate(() => viewerApp.getSnapshot().surfaces[0].atomColors?.length),
+            'A surface whose colors differ from the source still needs its snapshot');
         await page.evaluate(() => viewerApp.loadURL(viewerApp.syncURL()));
         assert.deepEqual(await surfaceColors(), originalSurfaceColors, 'Surface color snapshot changed after URL restoration');
+        await page.evaluate(() => {
+            const surface = [...viewerApp.state.surfaces.values()][0];
+            viewerApp.state.updateSurface(surface.id, { colorscheme: { prop: 'elem', map: { N: 'white' } } });
+            if (!viewerApp.getSnapshot().surfaces[0].atomColors) throw new Error('A partial colorscheme lost its fallback atom colors');
+        });
+        const partialSchemeColors = await surfaceColors();
+        await page.evaluate(() => viewerApp.loadURL(viewerApp.syncURL()));
+        assert.deepEqual(await surfaceColors(), partialSchemeColors, 'Partial surface colorscheme fallback changed after restoration');
+        await page.evaluate(() => {
+            const surface = [...viewerApp.state.surfaces.values()][0];
+            viewerApp.state.updateSurface(surface.id, { colorscheme: 'default' });
+            if (viewerApp.getSnapshot().surfaces[0].atomColors) throw new Error('Explicit surface colors retained redundant atom colors');
+        });
+        const explicitSurfaceColors = await surfaceColors();
+        await page.evaluate(() => viewerApp.loadURL(viewerApp.syncURL()));
+        assert.deepEqual(await surfaceColors(), explicitSurfaceColors, 'Explicit surface coloring changed after compact URL restoration');
         await navigate('?pdb=1YCR&select=index:0,1,2,3&colorbyelement=colorscheme:greenCarbon&surface=opacity:0.7');
         assert.notDeepEqual(await surfaceColors(), originalSurfaceColors, 'Surface fixture did not exercise atom color order');
+        assert.equal(await page.evaluate(() => viewerApp.getSnapshot().surfaces[0].atomColors), undefined,
+            'Surface colors already stored on the model should not be duplicated');
 
         // Reject malformed saved settings before changing a working scene, and
         // retain usable controls if a downloaded/embedded model contains no atoms.
@@ -409,11 +522,13 @@ const server = http.createServer((request, response) => {
         const trajectorySnapshot = await page.evaluate(() => viewerApp.getSnapshot());
         const trajectory = trajectorySnapshot.models.find(source => source.kind === 'url' && source.value === trajectoryURL);
         assert.ok(trajectory, 'UI-loaded trajectory lost its source URL');
-        assert.equal(trajectory.format, 'xyz');
-        assert.equal(trajectory.frames, true);
+        assert.equal(trajectory.format, undefined, 'UI-loaded sources should omit inferred formats');
+        assert.equal(trajectory.frames, undefined, 'UI-loaded sources should omit default frame loading');
         assert.equal(trajectory.data, undefined, 'URL-loaded structures should not embed file data');
         assert.ok(await page.evaluate(() => !!viewerApp.viewer.getModel().selectedAtoms({})[0].style.stick),
             'An earlier global URL style replaced the newly loaded model default');
+        await page.evaluate(() => viewerApp.loadURL(viewerApp.syncURL()));
+        assert.equal(await page.evaluate(() => viewerApp.viewer.getNumFrames()), 2, 'Omitting default frame loading lost the trajectory');
 
         // Capture one surface at frame zero, then share while viewing frame one.
         const surfaceAtZero = await page.evaluate(async () => {
@@ -423,6 +538,11 @@ const server = http.createServer((request, response) => {
             const id = await state.addSurface(1, { color: '#000066', opacity: 0.6 }, { model: model.getID(), index: 0 }, 'Motion surface', { model: model.getID() });
             const entry = state.surfaces.get(id);
             const surface = viewer.getSurface(entry.surfaceId);
+            const snapshot = viewerApp.getSnapshot();
+            if (snapshot.surfaces.find(surface => surface.name === 'Motion surface').frame !== undefined
+                || snapshot.selections.some(selection => selection.labelsEnabled && selection.labelFrame !== undefined)) {
+                throw new Error('Static surface and label frames matching the displayed frame should be omitted');
+            }
             return surface[0].geo.geometryGroups.flatMap(group => Array.from(group.vertexArray));
         });
         await page.click('button[aria-label="Last frame"]');
@@ -446,6 +566,8 @@ const server = http.createServer((request, response) => {
         assert.equal(shared.view.background, '#000066');
         assert.equal(shared.view.projection, 'orthographic');
         assert.equal(shared.surfaces.find(surface => surface.name === 'Motion surface').frame, 0);
+        assert.ok(shared.selections.some(selection => selection.labelsEnabled && selection.labelFrame === 0),
+            'Static label frame zero must be retained when sharing frame one');
         assert.equal(shared.surfaces.find(surface => surface.name === 'Motion surface').spec.index, 0);
         assert.equal(shared.surfaces.find(surface => surface.name === 'Motion surface').calculationSpec.index, undefined);
         await page.evaluate(url => { window.__viewerDraws = []; return viewerApp.loadURL(url); }, sharedURL || page.url());
@@ -474,6 +596,7 @@ const server = http.createServer((request, response) => {
         assert.deepEqual(restored.vertices, surfaceAtZero, 'Surface geometry was rebuilt at the wrong trajectory frame');
         assert.deepEqual(restored.snapshot.view, shared.view, 'View/playback settings did not round-trip');
         assert.deepEqual(restored.snapshot.models, shared.models, 'Model source URLs did not round-trip');
+        assert.deepEqual(restored.snapshot.selections, shared.selections, 'Static label frames and selection settings did not round-trip');
         assert.deepEqual(restored.atoms, sharedAtoms, 'Adding a model changed its appearance only after restoring the URL');
         if (process.env.UI_SCREENSHOTS) await page.screenshot({ path: '/tmp/3dmol-viewer-url.png' });
 
@@ -513,7 +636,7 @@ const server = http.createServer((request, response) => {
             const join = __sessionEvents.find(event => event.name === 'join session event');
             if (join.data.name !== 'URL+classroom room') throw new Error('Session URL did not preserve a literal plus and decode an encoded space');
             __sessionHandlers['join session response']('test-session-client');
-            const monitor = viewerApp.learning.element.querySelector('[role="status"]');
+            const monitor = viewerApp.learning.element.querySelector('[role="status"]:not([hidden])');
             if (viewerApp.learning.getRole() !== 'student' || !monitor || monitor.hidden
                 || monitor.textContent !== 'Following instructor'
                 || viewerApp.learning.element.querySelector('.molui-learning-dialog').hidden) {

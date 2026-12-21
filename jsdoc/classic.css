@@ -104,6 +104,7 @@ main h3 > code.shiki-inline {
 main a {
     font-weight: 400;
     text-decoration: none;
+    overflow-wrap: anywhere;
 }
 
 main a:hover {

@@ -24,6 +24,7 @@
     const forbiddenKeys = new Set(['__proto__', 'prototype', 'constructor']);
     const copy = value => JSON.parse(JSON.stringify(value));
     const isPSE = format => /^pse(?:\.gz)?$/i.test(format);
+    const defaultView = { background: '#ffffff', backgroundAlpha: 1, projection: 'perspective', transparencyMode: 'single', depthPeelLayers: 2 };
     function assertObject(value, name) {
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${name} must be an object.`);
     }
@@ -177,11 +178,38 @@
         if (!scene.atomColors?.length) scene.surfaces.forEach(surface => delete surface.colorOperationCount);
         return validateScene(scene);
     }
+    /** Omit settings the loader reconstructs, without changing arbitrary API inputs. */
+    function compactSnapshot(scene) {
+        const omitDefaults = (value, defaults) => {
+            for (const [key, fallback] of Object.entries(defaults)) if (value[key] === fallback) delete value[key];
+        };
+        for (const model of scene.models) {
+            const format = ['url', 'file'].includes(model.kind) ? inferFormat(model.value)
+                : model.kind === 'cid' ? 'sdf' : model.kind === 'mmtf' ? 'cif' : model.kind;
+            omitDefaults(model, { hidden: false, title: model.value, frames: !isPSE(model.format || format), format });
+            if (model.options && !Object.keys(model.options).length) delete model.options;
+        }
+        const frame = scene.view.frame ?? 0;
+        scene.selections.forEach((selection, index) => {
+            omitDefaults(selection, { name: `Selection ${index + 1}`, hidden: false, additive: false, labelsEnabled: false, labelFrame: frame });
+            selection.styles.forEach(style => omitDefaults(style, { hidden: false }));
+        });
+        for (const surface of scene.surfaces) {
+            omitDefaults(surface, { name: 'Molecular surface', frame });
+            // An empty calculation selection can intentionally include more atoms
+            // than the displayed selection, so remove only identical selections.
+            if (JSON.stringify(surface.calculationSpec) === JSON.stringify(surface.spec)) delete surface.calculationSpec;
+        }
+        omitDefaults(scene.view, { ...defaultView, fps: 10, loop: true, playing: false, frame: 0 });
+        return scene;
+    }
     /** Fragments do not send local file data or long settings to the web server. */
     function serialize(scene, base = root.location?.href || baseURL) {
         validateScene(scene);
         const url = new URL(base, baseURL);
-        url.search = ''; url.hash = 'state=' + encodeURIComponent(JSON.stringify(scene));
+        // Escape the parameter separator and literal percent escapes ourselves;
+        // URL.hash handles required fragment escaping while leaving JSON readable.
+        url.search = ''; url.hash = 'state=' + JSON.stringify(scene).replace(/[%&]/g, encodeURIComponent);
         return url.href;
     }
     function encodeData(data) {
@@ -231,6 +259,7 @@
         const viewer = options.viewer || lib.createViewer('gldiv', { defaultcolors: lib.rasmolElementColors });
         win.glviewer = viewer;
         const resources = new Map(), cache = new Map(), surfaceColors = new Map(), message = document.getElementById('viewer-message');
+        const sourceColors = new WeakMap();
         let state, unsubscribe, objectSnapshot, controller, generation = 0, suspended = true, disposed = false;
         let restoringURL = false, sessionUpdate;
         let syncTimer, pendingPush = false, liveKey = '', sessionLiveKey = '', lastURL = win.location.href, loadingURL;
@@ -257,6 +286,7 @@
                     const descriptor = { kind: source.kind, value: source.value || source.name, format: source.format, frames: source.frames, title: source.name, baseStyles: baselineStyles(model) };
                     if (source.kind === 'file') descriptor.data = encodeData(source.data);
                     resources.set(model, descriptor);
+                    rememberSourceColors(model);
                     cache.set(resourceKey(descriptor), { data: source.data, format: source.format });
                     // Make the loader's default appearance an explicit last layer.
                     // Earlier all-atom selections must not override it only on reload.
@@ -274,6 +304,43 @@
             unsubscribe = state.subscribe(() => { objectSnapshot = undefined; rememberSurfaceColors(); scheduleSync(true); notifySessionChanges(); });
         }
         function captureColors() { return modelList(viewer).map(model => ({ model, colors: model.selectedAtoms({}).map(atom => atom.color) })); }
+        // These are the colors recreated by loading a model's source, before any
+        // temporary overrides used to restore a static surface.
+        function rememberSourceColors(model) {
+            const internal = model.getInternalState();
+            const colors = internal.atoms.map(atom => atom.color);
+            sourceColors.set(model, {
+                atoms: colors,
+                // Coordinate trajectories usually share one color layout. Keep
+                // one baseline array for those frames instead of a full duplicate.
+                frames: internal.frames.map(atoms => !Array.isArray(atoms) ? null
+                    : atoms.length === colors.length && atoms.every((atom, index) => atom.color === colors[index])
+                        ? colors : atoms.map(atom => atom.color))
+            });
+        }
+        function surfaceColorSnapshot(surface, indices) {
+            const records = (surfaceColors.get(surface.id) || captureColors()).filter(record => {
+                if (!indices.has(record.model.getID())) return false;
+                const original = sourceColors.get(record.model);
+                if (!original) return true;
+                const frame = surface.frame ?? 0, count = original.frames.length;
+                const frameIndex = count ? ((frame % count) + count) % count : 0;
+                const colors = original.frames[frameIndex] || original.atoms;
+                const internal = record.model.getInternalState();
+                const atoms = internal.frames[frameIndex] || internal.atoms;
+                return record.colors.some((color, index) => {
+                    if (color === colors[index]) return false;
+                    // Schemes can fall back to atom.color for unmapped atoms.
+                    // Compare resolved colors instead of assuming every explicit
+                    // colorscheme makes its entire atom-color snapshot redundant.
+                    const atom = atoms[index];
+                    if (!atom || !lib.getColorFromStyle) return true;
+                    return lib.getColorFromStyle({ ...atom, color }, surface.style).getHex() !==
+                        lib.getColorFromStyle({ ...atom, color: colors[index] }, surface.style).getHex();
+                });
+            });
+            return records.length ? { atomColors: records.map(record => ({ model: indices.get(record.model.getID()), colors: copy(record.colors) })) } : {};
+        }
         function applyColors(records) {
             for (const { model, colors } of records) if (model) {
                 for (const atom of model.selectedAtoms({})) if (colors[atom.index] !== undefined) atom.color = colors[atom.index];
@@ -288,7 +355,7 @@
             const models = modelList(viewer), indices = new Map(models.map((model, index) => [model.getID(), index]));
             const spec = value => normalizeSelection(value, indices, viewer.getNextModelId());
             const objects = objectSnapshot ?? (objectSnapshot = state.exportObjects?.());
-            return {
+            return compactSnapshot({
                 models: models.map(model => {
                     const source = resources.get(model);
                     if (!source) throw new Error('This model has no shareable source. Load it through the viewer controls.');
@@ -302,12 +369,11 @@
                 })),
                 surfaces: [...state.surfaces.values()].map(surface => ({
                     name: surface.name, spec: spec(surface.spec), calculationSpec: spec(surface.calculationSpec), style: copy(surface.style), type: surface.type, frame: surface.frame ?? 0,
-                    atomColors: (surfaceColors.get(surface.id) || captureColors()).filter(record => indices.has(record.model.getID()))
-                        .map(record => ({ model: indices.get(record.model.getID()), colors: copy(record.colors) }))
+                    ...surfaceColorSnapshot(surface, indices)
                 })),
                 ...(objects && (objects.shapes.length || objects.volumes.length || objects.distances?.length) ? { objects } : {}),
                 view: { ...state.getViewSettings(), camera: viewer.getView(), slab: viewer.getSlab(), ...state.ui.getTrajectorySettings() }, open: state.ui.isOpen
-            };
+            });
         }
         function getSessionState() {
             const internal = viewer.getInternalState({ compact: true });
@@ -439,6 +505,7 @@
                 }
                 const initialColors = captureColors();
                 applyAtomColors();
+                modelList(viewer).forEach(rememberSourceColors);
                 // Layers, surfaces and trajectory controls render as they are
                 // restored. Fit the requested frame before any of those renders,
                 // then keep its camera fixed while rebuilding frame-specific data.
@@ -449,9 +516,9 @@
                 viewer.zoomTo();
                 if (scene.view?.slab) viewer.setSlab(scene.view.slab.near, scene.view.slab.far);
                 if (scene.view?.camera) viewer.setView(scene.view.camera);
-                // A full URL restore selects its own mode, including the legacy default.
+                // A full URL restore selects its own settings, including omitted defaults.
                 // Generic UI/session creation can still inherit the viewer's active mode.
-                makeState({ ...scene, view: { ...scene.view, transparencyMode: scene.view?.transparencyMode ?? 'single', depthPeelLayers: scene.view?.depthPeelLayers ?? 2 } });
+                makeState({ ...scene, view: { ...defaultView, ...scene.view } });
                 modelList(viewer).forEach((model, i) => state.modelTitles.set(model.getID(), scene.models[i].title || scene.models[i].value));
                 const labels = [];
                 state.batch(() => {
@@ -488,7 +555,13 @@
                 await state.ui.setTrajectorySettings({ ...scene.view, frame: scene.view?.frame ?? 0 });
                 if (token !== generation || disposed) return;
                 installPicking(); viewer.render(); state.refresh();
-                if (scene.session) { const classroom = await enableSessions(); if (token === generation) await classroom.join(scene.session); }
+                if (scene.session) {
+                    const classroom = await enableSessions();
+                    if (token === generation) {
+                        if (classroom) await classroom.join(scene.session);
+                        else sessionChanged(null, false);
+                    }
+                }
                 if (token !== generation || disposed) return;
                 lastURL = win.location.href; liveKey = readLiveKey();
             } catch (error) {
@@ -547,6 +620,7 @@
         function createLearning() {
             if (!learning && lib.LearningSession) learning = new lib.LearningSession(state, {
                 server: win.viewerSessionServer || win.location.origin || new URL(win.location.href).origin,
+                hideOnConnectionError: true,
                 adapter: {
                     getManager: () => state,
                     getState: getSessionState, applyState: acceptSessionState,
@@ -558,8 +632,10 @@
         async function enableSessions() {
             const classroom = createLearning();
             if (!classroom) throw new Error('Rebuild the UI bundle to enable classroom sessions.');
-            await classroom.ready;
-            return classroom;
+            // Client-load failures are already logged by the optional classroom
+            // controller; they must not become viewer URL errors or banners.
+            try { await classroom.ready; } catch { return undefined; }
+            return classroom.isAvailable?.() === false ? undefined : classroom;
         }
         function acceptSessionState(internal, sections) {
             if (disposed || restoringURL) return Promise.resolve();
@@ -592,10 +668,13 @@
                     viewer.setInternalState(scene, { partial: !full }); viewer.setView(camera);
                     if (replaceModels) {
                         resources.clear(); surfaceColors.clear();
-                        modelList(viewer).forEach((model, index) => resources.set(model, {
-                            kind: 'snapshot', value: `Session model ${index + 1}`, title: `Session model ${index + 1}`,
-                            data: encodeData(JSON.stringify(model.getInternalState()))
-                        }));
+                        modelList(viewer).forEach((model, index) => {
+                            resources.set(model, {
+                                kind: 'snapshot', value: `Session model ${index + 1}`, title: `Session model ${index + 1}`,
+                                data: encodeData(JSON.stringify(model.getInternalState()))
+                            });
+                            rememberSourceColors(model);
+                        });
                     }
                     // Older classroom senders omit the frame index. Their current
                     // atoms still identify the displayed locally stored frame.

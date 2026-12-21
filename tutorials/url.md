@@ -3,11 +3,11 @@ You can view and share molecular structures with the [3Dmol.js viewer](../viewer
 
 A 3Dmol viewer URL takes the form `https://3Dmol.org/viewer.html?[query string]`, where the `query string` specifies a structure (i.e. a PDB ID) and specific 3Dmol styles to apply.  Click the URL below for an example.
 
-<a href="../viewer.html?pdb=1YCR&select=chain:A&style=cartoon;stick:radius~0.1&surface=opacity:0.8;colorscheme:whiteCarbon&select=chain:B&style=cartoon;line&select=resi:19,23,26;chain:B&style=cartoon;stick&labelres=backgroundOpacity:0.8;fontSize:14" style="word-wrap: break-word;">https://3Dmol.org/viewer.html?pdb=1YCR&select=chain:A&style=cartoon;stick:radius~0.1&surface=opacity:0.8;colorscheme:whiteCarbon&select=chain:B&style=cartoon;line&select=resi:19,23,26;chain:B&style=cartoon;stick&labelres=backgroundOpacity:0.8;fontSize:14</a>
+<a href="../viewer.html?pdb=1YCR&select=chain:A&style=cartoon;stick:radius~0.1&surface=opacity:0.8;colorscheme:whiteCarbon&select=chain:B&style=cartoon;line&select=resi:19,23,26;chain:B&style=cartoon;stick&labelres=backgroundOpacity:0.8;fontSize:14">https://3Dmol.org/viewer.html?pdb=1YCR&select=chain:A&style=cartoon;stick:radius~0.1&surface=opacity:0.8;colorscheme:whiteCarbon&select=chain:B&style=cartoon;line&select=resi:19,23,26;chain:B&style=cartoon;stick&labelres=backgroundOpacity:0.8;fontSize:14</a>
 
 ### Sharing the current view
 
-The query-string syntax below remains supported. After editing the scene, the viewer writes a complete snapshot into the URL fragment, using `#state=` followed by `encodeURIComponent(JSON.stringify(snapshot))`. When a URL includes both this fragment and query-string commands, the fragment describes the scene to restore.
+The query-string syntax below remains supported. After editing the scene, the viewer writes a compact JSON snapshot into the URL fragment after `#state=`, omitting redundant defaults and escaping only the characters needed for URL parsing. When a URL includes both this fragment and query-string commands, the fragment describes the scene to restore.
 
 Opening that link restores:
 

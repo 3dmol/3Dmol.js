@@ -127,6 +127,24 @@ describe('standalone viewer URL API', () => {
         expect(parse(ViewerURL.serialize(scene, baseURL)).models[0].value).toBe(source);
     });
 
+    test('leaves fragment-safe JSON punctuation readable and escapes parameter delimiters once', () => {
+        const scene = {
+            models: [{ kind: 'url', value: 'https://example.test/A+B.sdf?token=a=b&name=%2F#part' }],
+            selections: [{ name: 'A+B & "pocket" / β <tag>` %22', spec: { chain: ['A', 'B'] }, styles: [{ spec: { stick: { color: '#00ff00' } } }] }],
+            surfaces: [], view: { camera: [1, 2, 3, -75, 0, 0, 0, 1] }
+        };
+        const original = JSON.stringify(scene);
+        const url = ViewerURL.serialize(scene, baseURL);
+        expect(url).toContain('#state={%22models%22:[{');
+        expect(url).toContain('https://example.test/A+B.sdf?token=a=b%26name=%252F#part');
+        expect(url).not.toMatch(/%(?:7B|7D|5B|5D|3A|2C)/i);
+        expect(parse(url)).toEqual(scene);
+        expect(JSON.stringify(scene)).toBe(original);
+        expect(url.length).toBeLessThan((baseURL + '#state=' + encodeURIComponent(original)).length);
+        // Older links using encodeURIComponent remain valid.
+        expect(parse('#state=' + encodeURIComponent(original))).toEqual(scene);
+    });
+
     test('retains literal plus signs from legacy source, selection, and session URLs', () => {
         const scene = parse('?url=A+B%20C.sdf&select=chain:A+B&style=stick');
         expect(scene.models[0].value).toBe('A+B C.sdf');
