@@ -1058,7 +1058,8 @@ export class GLShape {
         var start = 0;
         var end = points.length - 1;
         var segmentlen = points[0].distanceTo(points[1]);
-        var npts = Math.ceil(2 * radius / segmentlen);
+        // an arrow cannot take more segments than the curve has
+        var npts = Math.min(Math.ceil(2 * radius / segmentlen), end);
         if (curveSpec.toArrow) {
             end -= npts;
             let arrowspec = {
