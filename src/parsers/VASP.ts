@@ -47,13 +47,13 @@ export function VASP(str: string, options: ParserOptionsSpec = {}) {
 
   var matrix = new Matrix3(
     lattice.xVec[0],
-    lattice.xVec[1],
-    lattice.xVec[2],
     lattice.yVec[0],
-    lattice.yVec[1],
-    lattice.yVec[2],
     lattice.zVec[0],
+    lattice.xVec[1],
+    lattice.yVec[1],
     lattice.zVec[1],
+    lattice.xVec[2],
+    lattice.yVec[2],
     lattice.zVec[2]
   );
 
