@@ -3988,7 +3988,7 @@ export class GLViewer {
         }
 
         var p2: Vector3;
-        if (!spec.end) p2 = new Vector3(0, 0, 0);
+        if (!spec.end) p2 = new Vector3(3, 0, 0);
         else p2 = new Vector3(spec.end.x, spec.end.y || 0, spec.end.z || 0);
 
         var dir = new Vector3();
@@ -4010,15 +4010,11 @@ export class GLViewer {
 
         while (drawn < length) {
             if ((drawn + dashAmt) > length) {
-                spec.start = p1;
-                spec.end = p2;
-                s.addLine(spec);
+                s.addLine({ start: p1, end: p2 });
                 break;
             }
             temp.addVectors(p1, dash);
-            spec.start = p1;
-            spec.end = temp;
-            s.addLine(spec);
+            s.addLine({ start: p1, end: temp });
             p1 = temp.clone();
             drawn += dashAmt;
 
