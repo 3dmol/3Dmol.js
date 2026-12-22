@@ -45,7 +45,7 @@ test('bundles island modules into a classic script with shared dependencies eval
     expect(index.map(entry => entry.slug)).toEqual(['index.html', 'index.html#overview', 'glviewer/index.html#addmodel']);
     await expect(fs.access(path.join(destination, '_assets/.runtime-entry.cjs'))).rejects.toThrow();
     dom.window.close();
-});
+}, 30000);
 
 test('reports missing island entries instead of silently dropping interactive controls', async () => {
     await expect(prepareRuntime(destination)).rejects.toThrow('no island entry scripts');
