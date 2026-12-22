@@ -303,7 +303,7 @@ export class GLViewer {
             transparencyMode,
             depthPeelLayers,
             preserveDrawingBuffer: true, //so we can export images
-            premultipliedAlpha: false,/* more traditional compositing with background */
+            premultipliedAlpha: true, /* every transparency mode leaves premultiplied colour on the canvas */
             //cannot initialize with zero size - render will start out lost
             containerWidth: this.WIDTH,
             containerHeight: this.HEIGHT
