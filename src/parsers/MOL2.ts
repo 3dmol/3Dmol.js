@@ -51,7 +51,7 @@ let SYBYLtoElem:any = {
   'So2':'S'
 };
 
-// Parse SYBYL mol2 file from string - assumed to only contain one molecule tag
+// Parse SYBYL mol2 file from string
 
 /**
  * @param {string}
@@ -146,7 +146,7 @@ export function MOL2(str: string, options: ParserOptionsSpec) {
 
     // Process BONDS
     var bonds_found = false;
-    while (offset < lines.length) {
+    while (offset < lines.length && lines[offset] != "@<TRIPOS>MOLECULE") {
       if (lines[offset++] == "@<TRIPOS>BOND") {
         bonds_found = true;
         break;
@@ -176,6 +176,9 @@ export function MOL2(str: string, options: ParserOptionsSpec) {
       }
     }
     if (options.multimodel) {
+      // skip blank lines and other sections up to the next molecule
+      while (offset < lines.length && lines[offset] != "@<TRIPOS>MOLECULE") offset++;
+      if (offset >= lines.length) break;
       if (!options.onemol) atoms.push([]);
       lines.splice(0, offset);
       str = lines.join("\n"); //update for str.search
