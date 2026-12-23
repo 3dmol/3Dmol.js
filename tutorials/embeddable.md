@@ -75,9 +75,8 @@ explore the trajectory; only the trajectory controls are enabled.
      class="viewer_3Dmoljs"
      data-href="https://3dmol.org/tests/auto/data/Al.lammpstrj"
      data-type="lammpstrj" data-options="multimodel:true;frames:true"
-     data-backgroundcolor="white" data-style="sphere:radius=0.05,color=royalblue"
-     data-ui-trajectory="true" data-ui-edit="false"
-     data-callback="function(viewer) { viewer.zoom(4); viewer.render(); }"></div>
+     data-backgroundcolor="white" data-style="sphere:radius=0.8,color=royalblue"
+     data-ui-trajectory="true" data-ui-edit="false"></div>
 ```
 
 <div id="trajectory-example"
@@ -85,12 +84,11 @@ explore the trajectory; only the trajectory controls are enabled.
      class="viewer_3Dmoljs"
      data-href="https://3dmol.org/tests/auto/data/Al.lammpstrj"
      data-type="lammpstrj" data-options="multimodel:true;frames:true"
-     data-backgroundcolor="white" data-style="sphere:radius=0.05,color=royalblue"
-     data-ui-trajectory="true" data-ui-edit="false"
-     data-callback="function(viewer) { viewer.zoom(4); viewer.render(); }"></div>
+     data-backgroundcolor="white" data-style="sphere:radius=0.8,color=royalblue"
+     data-ui-trajectory="true" data-ui-edit="false"></div>
 
-The callback zooms in on this file's fractional coordinates. The separate UI
-bundle provides the playback controls; `data-ui-edit="false"` disables the edit dialog.
+The separate UI bundle provides the playback controls; `data-ui-edit="false"`
+disables the edit dialog.
 
 Alternatively, use `data-ui="true" data-ui-edit="false"`. The trajectory bar has a
 minimize button that collapses it to a playback icon in the upper left. When the
