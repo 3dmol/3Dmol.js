@@ -945,7 +945,7 @@ export class GLShape {
         }
 
         if (!cylinderSpec.end) {
-            end = new Vector3(0, 0, 0);
+            end = new Vector3(3, 0, 0);
         } else {
             end = new Vector3(cylinderSpec.end.x,
                 cylinderSpec.end.y || 0, cylinderSpec.end.z || 0);
