@@ -14,6 +14,8 @@ import { assignBonds } from "./utils/assignBonds";
 export function XYZ(str: string, options: ParserOptionsSpec) {
   options = options || {};
   var atoms: any[][] & Record<string, any> = [[]];
+  var modelData: Record<string, any>[] = [{}]; // one entry per frame
+  var hasLattice = false;
   var assignbonds =
     options.assignBonds === undefined ? true : options.assignBonds;
   var lines = str.trimStart().split(/\r?\n|\r/);
@@ -38,7 +40,8 @@ export function XYZ(str: string, options: ParserOptionsSpec) {
         lattice[5],
         lattice[8]
       );
-      atoms.modelData = [{ cryst: { matrix: matrix } }];
+      modelData[modelData.length - 1] = { cryst: { matrix: matrix } };
+      hasLattice = true;
     }
 
     var offset = 2;
@@ -69,6 +72,7 @@ export function XYZ(str: string, options: ParserOptionsSpec) {
 
     if (options.multimodel) {
       atoms.push([]);
+      modelData.push({});
       lines.splice(0, offset);
     } else {
       break;
@@ -97,7 +101,10 @@ export function XYZ(str: string, options: ParserOptionsSpec) {
         atoms[0].push(a);
       }
     }
+    modelData = [modelData[0]]; // the merged model keeps the first frame's cell
   }
+
+  if (hasLattice) atoms.modelData = modelData;
 
   return atoms;
 }
