@@ -1,5 +1,18 @@
 # Contributing Guidelines to 3Dmol.js
 
+## AI Usage
+
+You are welcome and encouraged to use AI to develop features, fix bugs,
+and generally improve the code base. Changes should be purposeful
+and not simply because AI suggests them. If you contribute a significant
+visualization feature, be sure to include a glcheck render test that
+displays in the human verifiable `tests/auto/tests.html` page rather than
+trusting AI to create its own tests (which are also fine, but a human
+should look at the results at some point). 
+
+
+## Development Environment
+
 Use Node.js 24 and npm 10 or newer for development. Run
 `nvm install` and `nvm use` from the repository root to use `.nvmrc`.
 
