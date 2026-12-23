@@ -393,7 +393,7 @@ describe("weighted blended transparency resources and rendering", () => {
         expect(env.draws[env.draws.length - 1].blend).toBe(false);
     });
 
-    test("weighted transparent backgrounds are premultiplied only in offscreen scene clears", () => {
+    test("transparent backgrounds are premultiplied in every mode's offscreen scene clear", () => {
         const env = fixture();
         env.renderer.setClearColorHex(0x804020, 0.5);
         env.draw();
@@ -406,7 +406,7 @@ describe("weighted blended transparency resources and rendering", () => {
         env.draw();
         const singleClear = env.events.find(event => event.kind === "clear" &&
             (event.bits & env.gl.COLOR_BUFFER_BIT) && event.framebuffer === env.renderer._fb);
-        expect(singleClear.value).toEqual([128 / 255, 64 / 255, 32 / 255, 0.5]);
+        expect(singleClear.value).toEqual([128 / 255 * 0.5, 64 / 255 * 0.5, 32 / 255 * 0.5, 0.5]);
         expect(env.draws[env.draws.length - 1].program).toBe(env.renderer._screenshader);
     });
 

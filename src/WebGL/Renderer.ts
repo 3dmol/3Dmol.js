@@ -1027,7 +1027,8 @@ export class Renderer {
     this._premultipliedScene = false;
     if (!weightedRequested) {
       this.setFrameBuffer();
-      this._gl.clearColor(this._clearColor.r, this._clearColor.g, this._clearColor.b, this._clearAlpha);
+      this._gl.clearColor(this._clearColor.r * this._clearAlpha, this._clearColor.g * this._clearAlpha,
+        this._clearColor.b * this._clearAlpha, this._clearAlpha);
       this.clear(true, true, true);
     }
 
@@ -1214,7 +1215,6 @@ export class Renderer {
       'void weightedScreenMain()') + `
 void main() {
     weightedScreenMain();
-    gl_FragColor.rgb = gl_FragColor.a > 0.0 ? gl_FragColor.rgb / gl_FragColor.a : vec3(0.0);
 }`;
     this._oitScreenProgram = this.buildProgram(fragment, screen.vertexShader, screen.uniforms, {});
     if (!this._oitScreenProgram) {
@@ -1863,6 +1863,8 @@ void main() {
     const vertexPosition = this._premultipliedScene ? this._oitScreenVertexPosition : this._vertexattribpos;
     this._gl.useProgram(screenProgram);
     this._currentProgram = screenProgram;
+    // copy the frame as it is: blending would apply its alpha again, over the clear colour
+    this.setBlending(false);
     // disable depth test
     this.setDepthTest(-1);
     this.setDepthWrite(-1);
@@ -3300,8 +3302,9 @@ void main() {
     this._lightsNeedUpdate = true;
 
     // SpritePlugin enables blending but inherits its factors. OIT revealage uses
-    // ZERO, ONE_MINUS_SRC_ALPHA; labels must always restore source-over here.
-    if (this._transparencyMode !== 'single') this.setBlending(true);
+    // ZERO, ONE_MINUS_SRC_ALPHA, and single mode can inherit the context's initial
+    // blendFunc, which squares alpha; labels must always restore source-over here.
+    this.setBlending(true);
     this.sprites.render(scene, camera, this._currentWidth, this._currentHeight, inFront);
 
     // Reset state a
