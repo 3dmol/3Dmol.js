@@ -12,7 +12,6 @@
 
 export function PRMTOP(str: string /*, options*/) {
   var atoms = [];
-  var atomIndex: number;
   var count = 0;
   var lines = str.split(/\r?\n|\r/);
   if (lines.length > 0 && lines[0].includes("VERSION")) {
@@ -135,60 +134,32 @@ export function PRMTOP(str: string /*, options*/) {
         index++;
       }
     }
-    index = getIndex("BONDS_WITHOUT_HYDROGEN");
-    if (index != -1) {
-      col = getColEleSize(index);
-      count = 0;
-      noOfCol = col[0];
-      index = index + 1;
-      while (!lines[index].match(/^%FLAG/)) {
-        if (lines[index + 1].match(/^%FLAG/))
-          //its the last line
-          noOfCol = atomCount % col[0];
-        for (let j = 0; j < noOfCol; j++) {
-          if (count % 3 == 0) {
-            atomIndex = parseInt(
-              lines[index].slice(col[1] * j, col[1] * (j + 1)) / 3
-            );
-          } else if (count % 3 == 1) {
-            atoms[atomIndex].bonds.push(
-              parseInt(lines[index].slice(col[1] * j, col[1] * (j + 1)) / 3)
-            );
-            atoms[atomIndex].bondOrder.push(1);
-          }
-          count++;
-        }
-        index++;
-      }
-    }
-    index = getIndex("BONDS_INC_HYDROGEN");
-    if (index != -1) {
-      col = getColEleSize(index);
-      count = 0;
-      noOfCol = col[0];
-      index = index + 1;
-      while (!lines[index].match(/^%FLAG/)) {
-        if (lines[index + 1].match(/^%FLAG/))
-          //its the last line
-          noOfCol = atomCount % col[0];
-        for (let j = 0; j < noOfCol; j++) {
-          if (count % 3 == 0) {
-            atomIndex = parseInt(
-              lines[index].slice(col[1] * j, col[1] * (j + 1)) / 3
-            );
-          } else if (count % 3 == 1) {
-            atoms[atomIndex].bonds.push(
-              parseInt(lines[index].slice(col[1] * j, col[1] * (j + 1)) / 3)
-            );
-            atoms[atomIndex].bonds.push(1);
-          }
-          count++;
-        }
-        index++;
-      }
-    }
+    readBonds("BONDS_WITHOUT_HYDROGEN");
+    readBonds("BONDS_INC_HYDROGEN");
   } else {
     return [];
+  }
+
+  // Each bond is three integers: the coordinate offset (3 * index) of both atoms and the bond type.
+  function readBonds(section) {
+    let index = getIndex(section);
+    if (index == -1) return;
+    const size = getColEleSize(index)[1];
+    const values = [];
+    for (index++; index < lines.length && !lines[index].match(/^%FLAG/); index++) {
+      const line = lines[index].trimEnd();
+      for (let j = 0; j < line.length; j += size) {
+        values.push(parseInt(line.slice(j, j + size)));
+      }
+    }
+    for (let i = 0; i + 2 < values.length; i += 3) {
+      const from = values[i] / 3;
+      const to = values[i + 1] / 3;
+      atoms[from].bonds.push(to);
+      atoms[from].bondOrder.push(1);
+      atoms[to].bonds.push(from);
+      atoms[to].bondOrder.push(1);
+    }
   }
 
   function getIndex(section) {
