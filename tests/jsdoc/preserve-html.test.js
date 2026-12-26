@@ -4,6 +4,7 @@ const { mkdtemp, mkdir, readFile, writeFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { JSDOM } = require('jsdom');
+const yaml = require('js-yaml');
 const { prepare } = require('../../jsdoc/preserve-html');
 
 const tokensIn = html => html.match(/THREEDMOLHTML[a-f0-9]+END/g) || [];
@@ -85,6 +86,38 @@ describe('preserving authored HTML through the documentation theme', () => {
         const search = JSON.parse(await readFile(join(destination, '_assets', 'search-index.json'), 'utf8'));
         expect(search.entries[0].text).toContain('Try it');
         expect(search.entries[0].text).not.toMatch(/THREEDMOLHTML|rotateViewer|<script>/);
+    });
+
+    test.each(['\n', '\r\n'])('keeps restored Markdown metadata valid YAML with %j newlines', async newline => {
+        const style = '<style>\n.page-title {visibility: hidden; height: 0px;}\n</style>';
+        const label = 'Try it: "example" #1\nNext line';
+        const button = `<button>${label}</button>`;
+        const prepared = prepare({ readme: style + button });
+        const [styleToken, buttonToken] = tokensIn(prepared.opts.readme);
+        const metadata = {
+            title: 'Home', kind: 'index', longname: 'Home',
+            description: styleToken,
+            summary: `Example: ${buttonToken}`,
+            nested: { labels: [buttonToken] }
+        };
+        const markdown = `---\n${yaml.dump(metadata)}---\n\n${styleToken}\n\n${buttonToken}\n`;
+        await writeFile(join(destination, 'index.html'), prepared.opts.readme);
+        await writeFile(join(destination, 'index.md'), markdown.replace(/\n/g, newline));
+
+        await prepared.restore(destination);
+
+        const output = await readFile(join(destination, 'index.md'), 'utf8');
+        const frontmatter = output.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+        expect(yaml.load(frontmatter[1])).toEqual({
+            ...metadata,
+            description: '',
+            summary: `Example: ${label}`,
+            nested: { labels: [label] }
+        });
+        const body = output.slice(frontmatter[0].length);
+        expect(body).toContain(style);
+        expect(body).toContain(button);
+        expect(output).not.toContain('THREEDMOLHTML');
     });
 
     test('leaves prose and fenced HTML alone when no live elements exist', async () => {

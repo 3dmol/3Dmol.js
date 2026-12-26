@@ -4,6 +4,7 @@ const { createHash } = require('node:crypto');
 const { readdir, readFile, writeFile } = require('node:fs/promises');
 const { extname, join } = require('node:path');
 const { JSDOM } = require('jsdom');
+const yaml = require('js-yaml');
 
 // clean-jsdoc-theme v5 lowers prose HTML to Markdown, discarding the elements
 // that power our embedded viewers and interactive tutorials. Protect authored
@@ -96,11 +97,11 @@ function prepare(opts, tutorials) {
             });
         }
 
-        function cleanSearch(value) {
+        function cleanMetadata(value) {
             if (typeof value === 'string') return replaceText(value, fragment => fragment.text);
-            if (Array.isArray(value)) return value.map(cleanSearch);
+            if (Array.isArray(value)) return value.map(cleanMetadata);
             if (value && typeof value === 'object') {
-                return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cleanSearch(item)]));
+                return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cleanMetadata(item)]));
             }
             return value;
         }
@@ -129,11 +130,22 @@ function prepare(opts, tutorials) {
                     });
                     content = replaceText(content, fragment => escapeHtml(fragment.text));
                 } else if (extension === '.json') {
-                    content = JSON.stringify(cleanSearch(JSON.parse(original)));
+                    content = JSON.stringify(cleanMetadata(JSON.parse(original)));
                 } else {
+                    // The theme also copies placeholders into YAML descriptions.
+                    // Restore those as plain text and serialize before expanding
+                    // body HTML, whose newlines and colons would break the YAML.
+                    const frontmatter = extension === '.md'
+                        && original.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+                    let header = frontmatter ? frontmatter[0] : '';
+                    const body = original.slice(header.length);
+                    if (header.includes(TOKEN_PREFIX)) {
+                        const metadata = cleanMetadata(yaml.load(frontmatter[1]));
+                        header = `---\n${yaml.dump(metadata)}---\n`;
+                    }
                     // Preserve the author's HTML in companion Markdown and
                     // optional llms-full.txt as well as in rendered pages.
-                    content = replaceText(original, fragment => fragment.html);
+                    content = header + replaceText(body, fragment => fragment.html);
                 }
                 await writeFile(file, content);
             }
