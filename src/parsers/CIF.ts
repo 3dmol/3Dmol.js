@@ -71,6 +71,9 @@ export function CIF(str: string, options: ParserOptionsSpec = {}) {
     return sections;
   }
 
+  // Models after the first one of their data block
+  const additionalModels = new Set<AtomSpec[]>();
+
   const lines = str.split(/\r?\n|\r/);
   // Filter text to remove comments, trailing spaces, and empty lines
   const linesFiltered: string[] = [];
@@ -232,12 +235,27 @@ export function CIF(str: string, options: ParserOptionsSpec = {}) {
       };
     }
 
+    // A data block can contain several superimposed models, e.g. an NMR ensemble.
+    // As for the other formats, only the first is read unless multimodel is set.
+    const modelNums = mmCIF._atom_site_pdbx_pdb_model_num;
+    const models = new Map<string, AtomSpec[]>();
+
     for (let i = 0; i < atomCount; i++) {
       if (
         mmCIF._atom_site_group_pdb !== undefined &&
         mmCIF._atom_site_group_pdb[i] === "TER"
       )
         continue;
+      const modelNum = modelNums ? modelNums[i] : undefined;
+      if (!models.has(modelNum)) {
+        if (models.size > 0) {
+          if (!options.multimodel) continue;
+          atoms.push([]);
+          additionalModels.add(atoms[atoms.length - 1]);
+        }
+        models.set(modelNum, atoms[atoms.length - 1]);
+      }
+      const modelAtoms = models.get(modelNum);
       const atom: AtomSpec = {};
       if (mmCIF._atom_site_cartn_x !== undefined) {
         atom.x = parseFloat(mmCIF._atom_site_cartn_x[i]);
@@ -296,10 +314,10 @@ export function CIF(str: string, options: ParserOptionsSpec = {}) {
       atom.bonds = [];
       atom.ss = "c";
       atom.serial = i;
-      atom.index = atoms[atoms.length - 1].length;
+      atom.index = modelAtoms.length;
       atom.bondOrder = [];
       atom.properties = {};
-      atoms[atoms.length - 1].push(atom);
+      modelAtoms.push(atom);
     }
 
     if (mmCIF._pdbx_struct_oper_list_id !== undefined && !noAssembly) {
@@ -432,6 +450,15 @@ export function CIF(str: string, options: ParserOptionsSpec = {}) {
         modelData[modelData.length - 1].symmetries.push(matrix);
       }
     }
+
+    // processSymmetries can modify the matrices, so each model needs its own
+    const blockData = modelData[modelData.length - 1];
+    for (let i = 1; i < models.size; i++) {
+      modelData.push({
+        ...blockData,
+        symmetries: blockData.symmetries.map((m: Matrix4) => new Matrix4().copy(m)),
+      });
+    }
   }
   for (let i = 0; i < atoms.length; i++) {
     if (
@@ -455,6 +482,26 @@ export function CIF(str: string, options: ParserOptionsSpec = {}) {
       assignbonds
     )
       assignPDBBonds(atoms[i], options);
+  }
+
+  if (options.onemol) {
+    // combine the models of each data block now that they are bonded separately
+    let last = -1;
+    for (let i = 0; i < atoms.length; i++) {
+      if (additionalModels.has(atoms[i])) {
+        const offset = atoms[last].length;
+        for (const atom of atoms[i]) {
+          atom.index += offset;
+          atom.bonds = atom.bonds.map((b) => b + offset);
+          atoms[last].push(atom);
+        }
+      } else {
+        last++;
+        atoms[last] = atoms[i];
+        modelData[last] = modelData[i];
+      }
+    }
+    atoms.length = modelData.length = last + 1;
   }
 
   return atoms;
