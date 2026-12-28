@@ -265,8 +265,11 @@ const parseV3000 = function (lines: any, options: ParserOptionsSpec) {
     if (lines[lineIndex + offset] === "M  V30 END ATOM") offset++;
     else break;
 
-    if (bondCount !== 0 && lines[lineIndex + offset] === "M  V30 BEGIN BOND") offset++;
-    else break;
+    // The bond block is optional: single atoms and ions don't have one
+    if (bondCount !== 0) {
+      if (lines[lineIndex + offset] === "M  V30 BEGIN BOND") offset++;
+      else break;
+    }
 
     for (let i = 0; i < bondCount; i++, offset++) {
       const line = lines[lineIndex + offset];

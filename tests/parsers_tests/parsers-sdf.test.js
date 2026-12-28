@@ -207,6 +207,42 @@ describe('Function SDF | parseV3000 | 3DMOL_STYLE |', ()=>{
     });
 });
 
+// V3000 without bonds
+describe('Function SDF | parseV3000 | molecules without bonds |', ()=>{
+    const molecule = (elems, bonded, style) => [
+        "", "  test", "",
+        "  0  0  0  0  0  0  0  0  0  0999 V3000",
+        "M  V30 BEGIN CTAB",
+        `M  V30 COUNTS ${elems.length} ${bonded ? 1 : 0} 0 0 0`,
+        "M  V30 BEGIN ATOM",
+        ...elems.map((elem, i) => `M  V30 ${i + 1} ${elem} ${i * 1.5} 0 0 0`),
+        "M  V30 END ATOM",
+        ...(bonded ? ["M  V30 BEGIN BOND", "M  V30 1 1 1 2", "M  V30 END BOND"] : []),
+        "M  V30 END CTAB",
+        "M  END",
+        ...(style ? ["> <3DMOL_STYLE>", style, ""] : []),
+        "$$$$", ""
+    ].join("\n");
+    const elements = atoms => atoms.filter(m => m.length).map(m => m.map(a => a.elem).join(""));
+
+    test("Molecules after one without bonds are read", ()=>{
+        const data = molecule(["C", "O"], true) + molecule(["Na"], false) + molecule(["C", "N"], true);
+        const atoms = $3Dmol.Parsers.SDF(data, {multimodel:true});
+        expect(elements(atoms)).toEqual(["CO", "Na", "CN"]);
+        expect(atoms[2][0].bonds).toEqual([1]);
+    });
+
+    test("3DMOL_STYLE is applied to a molecule without bonds", ()=>{
+        const atoms = $3Dmol.Parsers.SDF(molecule(["Na"], false, '{"sphere":{"radius":0.5}}'), {});
+        expect(atoms.modelData[0].style).toEqual({sphere: {radius: 0.5}});
+    });
+
+    test("Reading stops when the bond block is missing", ()=>{
+        const data = molecule(["C", "O"], false).replace("COUNTS 2 0", "COUNTS 2 1") + molecule(["C", "N"], true);
+        expect(elements($3Dmol.Parsers.SDF(data, {multimodel:true}))).toEqual(["CO"]);
+    });
+});
+
 // multimodel
 describe('Function SDF | parseV2000 | options: multimodel, onemol |', ()=>{
     const data = fs.readFileSync(path.resolve(__dirname, '../test_structs/aromaticsdf.sdf'), 'utf-8')
