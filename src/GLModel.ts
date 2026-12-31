@@ -3983,6 +3983,15 @@ export class GLModel {
         }
     };
 
+    /** @internal Build real triangles without replacing the live model's picking and animation caches. */
+    public createExportObject(): Object3D {
+        const copy = new GLModel(this.id, this.options);
+        copy.modelData = this.modelData;
+        copy.dontDuplicateAtoms = this.dontDuplicateAtoms;
+        copy.atoms = this.atoms.map(atom => ({ ...atom, clickable: false, hoverable: false }));
+        return copy.createMolObj(copy.atoms, { supportsImposters: false, supportsAIA: false });
+    }
+
     /** return a VRML string representation of the model.  Does not include VRML header information
      * @return {string} VRML text without a header.
      */

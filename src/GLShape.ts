@@ -649,7 +649,13 @@ export class GLShape {
     private stylespec: any;
     private components: any;
     private shapeObj: any;
-    private renderedShapeObj: any;
+    private renderedShapeObj: Object3D;
+
+    /** @internal The current frame's rendered geometry, if visible. */
+    public getRenderedObject(): Object3D | null {
+        return this.hidden ? null : this.renderedShapeObj;
+    }
+
     constructor(stylespec: ShapeSpec) {
 
         this.stylespec = stylespec || {};

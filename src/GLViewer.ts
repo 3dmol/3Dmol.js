@@ -2,6 +2,7 @@
 
 import type { StateManager } from "./ui/state";
 import { viewers as autoloadViewers } from "./autoload";
+import { encodeGLB } from './GLB';
 import { decode, encode, toRGBA8 } from 'upng-js';
 import { AtomStyleSpec, GLModel, LineStyleSpec } from "./GLModel";
 import { ArrowSpec, BoxSpec, CurveSpec, CustomShapeSpec, CylinderSpec, GLShape, IsoSurfaceSpec, LineSpec, ShapeSpec, SphereSpec, splitMesh } from "./GLShape";
@@ -4781,6 +4782,33 @@ export class GLViewer {
         }
         return JSON.stringify(object);
     };
+
+    /**
+     * Export a static binary glTF 2.0 scene in model coordinates (one unit per angstrom).
+     * Includes visible models as meshes or lines, rendered shapes and rendered surfaces.
+     * Await any surface calculations and call render() before exporting. This synchronous
+     * operation does not move the camera or redraw the viewer. Labels, volumes, screen
+     * effects, line widths and imposter-only per-atom opacity are not exported.
+     * @returns {ArrayBuffer} GLB bytes suitable for a Blob of type model/gltf-binary.
+     */
+    public exportGLB(): ArrayBuffer {
+        const roots: Object3D[] = [];
+        for (const model of this.models) {
+            if (model && !model.isHidden()) roots.push(model.createExportObject());
+        }
+        for (const shape of this.shapes) {
+            if (shape instanceof GLShape) {
+                const object = shape.getRenderedObject();
+                if (object) roots.push(object);
+            }
+        }
+        for (const surface of Object.values(this.surfaces)) {
+            for (const part of surface) {
+                if (part.lastGL) roots.push(part.lastGL);
+            }
+        }
+        return encodeGLB(roots);
+    }
 
     /** return a VRML string representation of the scene.  Include VRML header information
      * @return {string} VRML representation.
