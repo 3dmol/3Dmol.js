@@ -298,6 +298,7 @@ export class GLViewer {
     private setupRenderer() {
         const transparencyMode = this.config.transparencyMode ?? this.renderer?.getTransparencyMode?.() ?? 'single';
         const depthPeelLayers = this.config.depthPeelLayers !== undefined ? this.config.depthPeelLayers : this.renderer?.getDepthPeelLayers?.() ?? 2;
+        const ownPasses = this.renderer?.ownPasses;
         this.renderer?.dispose();
         let rendopt = {
             ...this.config,
@@ -310,6 +311,7 @@ export class GLViewer {
             containerHeight: this.HEIGHT
         };
         this.renderer = new Renderer(rendopt);
+        if (ownPasses) this.renderer.ownPasses = ownPasses; // still registered after a lost context
         this.renderer.domElement.style.width = "100%";
         this.renderer.domElement.style.height = "100%";
         this.renderer.domElement.style.padding = "0";
@@ -2482,6 +2484,33 @@ export class GLViewer {
         return this;
 
     };
+
+    /**
+     * Add a drawing pass of your own, for shapes computed in a shader instead of built from triangles (see addCustom for those). None by
+     * default. It is called once a frame, after the opaque objects and before see-through ones and labels, with the frame's framebuffer and
+     * viewport bound: what it draws meets the scene's depth, and see-through objects in front of it cover it. Takes effect at the next render.
+     *
+     * The pass may change any GL state; 3Dmol restores what it relies on. Colour is premultiplied by alpha. 3Dmol applies no fog, outline or
+     * ambient occlusion to what a pass draws, and picking does not see it. Make GL objects for the context given: after a lost context the
+     * next call receives a new one. Without WebGL 2 the pass receives the WebGL 1 context. An error thrown by a pass is logged and the frame
+     * goes on. tests/auto/tests/testownpass.js is a complete pass.
+     *
+     * @param fn - receives { gl, framebuffer, viewport, view, projection }: the context, the frame's framebuffer (null for the canvas) and
+     *   viewport, and the matrices from model coordinates (as atoms have them) to the camera and from the camera to clip space (column-major,
+     *   16 numbers)
+     * @return a function that removes the pass
+     */
+    public addOwnPass(fn: (info: { gl: WebGL2RenderingContext, framebuffer: WebGLFramebuffer | null, viewport: Int32Array, view: Float32Array, projection: Float32Array }) => void) {
+        const pass = (info) => {
+            const view = new Matrix4().multiplyMatrices(this.camera.matrixWorldInverse, this.modelGroup.matrixWorld);
+            fn({ gl: info.gl, framebuffer: info.framebuffer, viewport: info.viewport, view: view.elements, projection: this.camera.projectionMatrix.elements });
+        };
+        this.renderer.ownPasses.push(pass);
+        return () => {
+            const k = this.renderer.ownPasses.indexOf(pass);
+            if (k >= 0) this.renderer.ownPasses.splice(k, 1);
+        };
+    }
 
     // apply styles, models, etc in viewer
     /**

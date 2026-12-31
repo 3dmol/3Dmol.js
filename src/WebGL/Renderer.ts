@@ -98,6 +98,9 @@ export class Renderer {
   private _oldDepthWrite = -1;
   private _oldPolygonOffset = null;
   private _oldLineWidth = null;
+  /** Passes that draw themselves (GLViewer.addOwnPass); none by default. Each is called once a frame after the opaque objects, with the frame's
+   * framebuffer (colour and depth) bound, so what it draws meets the scene's depth. */
+  ownPasses: Array<(info: { gl: WebGL2RenderingContext, framebuffer: WebGLFramebuffer | null, viewport: Int32Array }) => void> = [];
   private _viewportWidth = 0;
   private _viewportHeight = 0;
   private _currentWidth = 0;
@@ -1112,6 +1115,8 @@ export class Renderer {
       }
       if (this._oitUnavailable) this.fallbackWeightedTransparency();
     }
+
+    if (this.ownPasses.length) this.renderOwnPasses();
 
     // Render embedded labels (sprites)
     this.renderSprites(scene, camera, false);
@@ -3284,6 +3289,36 @@ void main() {
         }
       }
     }
+  }
+
+  /** The passes that draw themselves, into the frame's framebuffer. A pass may change any GL state: the frame's framebuffer and viewport
+   * are bound again after each; after them all, the state this renderer caches is forgotten, as renderSprites does, and the state it relies
+   * on without setting is put back: its defaults (setDefaultGLState), depth and colour writes on, and no vertex array bound. */
+  private renderOwnPasses() {
+    const gl = this._gl as WebGL2RenderingContext;
+    const framebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING), viewport = gl.getParameter(gl.VIEWPORT);
+    for (const pass of this.ownPasses) {
+      try {
+        pass({ gl, framebuffer, viewport });
+      } catch (e) {
+        console.error('3Dmol: an own pass failed', e);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    }
+    this._currentGeometryGroupHash = -1;
+    this._currentProgram = null;
+    this._currentCamera = null;
+    this._oldDepthWrite = -1;
+    this._oldDepthTest = -1;
+    this._oldDoubleSided = -1;
+    this._oldFlipSided = -1;
+    this._currentMaterialId = -1;
+    this._lightsNeedUpdate = true;
+    this.setDefaultGLState();
+    gl.depthMask(true);
+    gl.colorMask(true, true, true, true);
+    if (!this.isWebGL1()) gl.bindVertexArray(null);
   }
 
   private renderSprites(scene, camera, inFront) {
