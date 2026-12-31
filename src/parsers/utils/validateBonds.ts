@@ -8,7 +8,7 @@ export function validateBonds(atomsarray: AtomSpec[], serialToIndex: number[]) {
       const a2i = atom.bonds[b];
       const atom2 = atomsarray[a2i];
       const atomi = serialToIndex[atom.serial];
-      if (atom2 && atomi) {
+      if (atom2 && atomi !== undefined) {
         const a1i = atom2.bonds.indexOf(atomi);
         if (a1i < 0) {
           atom2.bonds.push(atomi);
