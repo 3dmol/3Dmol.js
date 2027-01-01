@@ -28,11 +28,12 @@ describe("screen pass attributes", () => {
         const { renderer, calls } = fixture();
         renderer._fb = {};
         renderer._screenshader = {};
+        renderer._vertexattribpos = 0;
         renderer._enabledAttributes = { 1: true, 2: true };
         renderer.renderFrameBuffertoScreen();
         const draw = calls.findIndex(([kind]) => kind === "draw");
         expect(draw).toBeGreaterThan(-1);
         expect(calls.slice(0, draw)).toEqual(expect.arrayContaining([["disable", 1], ["disable", 2]]));
-        expect(renderer._enabledAttributes).toEqual({ 1: false, 2: false });
+        expect(renderer._enabledAttributes).toEqual({ 0: true, 1: false, 2: false });
     });
 });

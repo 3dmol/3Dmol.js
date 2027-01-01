@@ -5,12 +5,17 @@ function fixture() {
     const viewer = Object.create($3Dmol.GLViewer.prototype);
     Object.assign(viewer, { config: {}, WIDTH: 0, HEIGHT: 0 });
     viewer.setupRenderer();
-    const plugin = viewer.renderer.sprites, textures = [];
+    const plugin = viewer.renderer.sprites, textures = [], enabledAttributes = new Set();
     let constant = 100;
     const gl = new Proxy({}, { get(target, key) {
         if (!(key in target)) target[key] = /^[A-Z0-9_]+$/.test(key) ? constant++ : jest.fn();
         return target[key];
     } });
+    gl.enableVertexAttribArray = jest.fn(index => enabledAttributes.add(index));
+    gl.disableVertexAttribArray = jest.fn(index => enabledAttributes.delete(index));
+    gl.drawElements = jest.fn(() => {
+        expect(enabledAttributes).toEqual(new Set([0, 1]));
+    });
     const renderer = {
         devicePixelRatio: 2, setDepthTest: jest.fn(), setDepthWrite: jest.fn(),
         setTexture: jest.fn(texture => textures.push(texture.name))
@@ -20,7 +25,7 @@ function fixture() {
     plugin.sprite.attributes = { position: 0, uv: 1 };
     plugin.sprite.uniforms = new Proxy({}, { get: (target, key) => key });
     const camera = { projectionMatrix: new $3Dmol.Matrix4(), matrixWorldInverse: new $3Dmol.Matrix4() };
-    return { plugin, gl, renderer, camera, textures,
+    return { plugin, gl, renderer, camera, textures, enabledAttributes,
         draw(sprites, inFront = false, width = 400, height = 200) {
             plugin.render({ __webglSprites: sprites }, camera, width, height, inFront);
         }
@@ -53,6 +58,7 @@ test("both passes reuse their list without retaining labels or sorting the scene
     for (const list of lists) expect(list).toBe(scratch);
     expect(scratch).toHaveLength(0);
     expect(env.plugin.rendering).toBe(false);
+    expect(env.enabledAttributes.size).toBe(0);
 });
 
 test("sparse lists and legacy depth-test matching select the same foreground and embedded labels", () => {
@@ -125,6 +131,7 @@ test("empty and nonmatching passes do no GL work", () => {
     env.plugin.render(null, env.camera, 400, 200);
     expect(env.gl.useProgram).not.toHaveBeenCalled();
     expect(env.gl.drawElements).not.toHaveBeenCalled();
+    expect(env.gl.disableVertexAttribArray).not.toHaveBeenCalled();
     expect(env.renderer.setTexture).not.toHaveBeenCalled();
     expect(env.plugin.renderList).toHaveLength(0);
 });
@@ -135,6 +142,7 @@ test("errors release label references and leave the scratch list reusable", () =
     expect(() => env.draw([label])).toThrow("texture upload failed");
     expect(env.plugin.renderList).toHaveLength(0);
     expect(env.plugin.rendering).toBe(false);
+    expect(env.enabledAttributes.size).toBe(0);
     env.draw([sprite(2)]);
     expect(env.textures).toEqual([2]);
     expect(env.plugin.renderList).toHaveLength(0);
@@ -150,6 +158,7 @@ test("nested texture callbacks preserve the outer pass list", () => {
     env.draw(outer);
     expect(env.textures).toEqual([1, 3, 2]);
     expect(env.gl.drawElements).toHaveBeenCalledTimes(3);
+    expect(env.enabledAttributes.size).toBe(0);
     expect(env.plugin.renderList).toHaveLength(0);
     expect(env.plugin.rendering).toBe(false);
 });
@@ -157,7 +166,10 @@ test("nested texture callbacks preserve the outer pass list", () => {
 test("dispose clears scratch references and prevents subsequent passes", () => {
     const env = fixture();
     env.plugin.renderList.push(sprite(1));
+    env.gl.enableVertexAttribArray(0);
+    env.gl.enableVertexAttribArray(1);
     env.plugin.dispose();
+    expect(env.enabledAttributes.size).toBe(0);
     expect(env.plugin.renderList).toHaveLength(0);
     expect(() => env.draw([sprite(2)])).not.toThrow();
     expect(env.gl.drawElements).not.toHaveBeenCalled();

@@ -39,7 +39,7 @@
     "test": "npm run generate:tests && npm run generate:jest && npm run jest && npm run test:python && npm run test:examples:browser && npm run test:transparency:browser && npm run glcheck",
     "test:python": "python3 -m unittest discover -s tests/examples -p 'test_python_*.py'",
     "test:examples:browser": "node tests/examples/browser.cjs",
-    "test:transparency:browser": "node tests/webgl/weighted-transparency-browser.cjs && node tests/webgl/hybrid-transparency-browser.cjs && node tests/webgl/individual-opacity-browser.cjs && node tests/webgl/transparent-background-browser.cjs && node tests/webgl/render-harness-browser.cjs",
+    "test:transparency:browser": "node tests/webgl/weighted-transparency-browser.cjs && node tests/webgl/hybrid-transparency-browser.cjs && node tests/webgl/individual-opacity-browser.cjs && node tests/webgl/transparent-background-browser.cjs && node tests/webgl/attribute-cleanup-browser.cjs && node tests/webgl/render-harness-browser.cjs",
     "benchmark:transparency": "node tests/webgl/transparency-benchmark.cjs",
     "glcheck": "npm run clean:glcheck && npm run generate:glcheck && npm run test:glcheck",
     "test:glcheck": "npx glcheck --config ./tests/glcheck/glcheck.config.json",
