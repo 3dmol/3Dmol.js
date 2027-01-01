@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const {
-    inspectSource, expandSources, documentationArguments, parseArguments
+    inspectSource, expandSources, concatenateLegacy, documentationArguments, parseArguments
 } = require('../../scripts/build_version_docs.cjs');
 
 let directory;
@@ -75,6 +75,25 @@ test('legacy bundle inputs retain explicit ordering and exclude/reappend the wor
     expect(expandSources(directory, ['core.js', '*.js', '!worker.js', 'worker.js'], expand))
         .toEqual(['core.js', 'viewer.js', 'worker.js']);
     expect(() => expandSources(directory, ['missing.js'], expand)).toThrow('Missing legacy bundle input');
+});
+
+test('legacy Grunt bundles use its nested glob instead of an ancestor checkout dependency', () => {
+    write('node_modules/glob/index.js', 'throw new Error("Unrelated ancestor glob was loaded");');
+    write('release/package.json', { name: 'historical-release' });
+    write('release/node_modules/grunt/package.json', { name: 'grunt', main: 'index.js' });
+    write('release/node_modules/grunt/index.js', 'throw new Error("Grunt tasks should not execute");');
+    write('release/node_modules/grunt/node_modules/glob/index.js',
+        'exports.sync = pattern => [pattern];');
+    write('release/Gruntfile.js', `module.exports = grunt => grunt.initConfig({ concat: {
+        core: {src: ['3Dmol/core.js'], dest: 'build/3Dmol-pre.js'},
+        complete: {src: ['build/3Dmol-pre.js', '3Dmol/end.js'], dest: 'build/3Dmol.js'}
+    }});`);
+    write('release/3Dmol/core.js', 'var historical = true;');
+    write('release/3Dmol/end.js', 'historical = false;');
+    const root = path.join(directory, 'release');
+    expect(concatenateLegacy(root, 'legacy-grunt').kind).toBe('legacy-concatenation');
+    expect(fs.readFileSync(path.join(root, 'build/3Dmol-min.js'), 'utf8'))
+        .toBe('var historical = true;\nhistorical = false;');
 });
 
 test('rejects missing CLI values instead of treating another flag as a path', () => {

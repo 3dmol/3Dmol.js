@@ -202,7 +202,12 @@ function expandSources(root, patterns, globSync) {
 
 function concatenateLegacy(root, profile) {
     const requireRelease = createRequire(path.join(root, 'package.json'));
-    const glob = requireRelease('glob');
+    // Older npm trees keep glob inside Grunt rather than at the release root.
+    // Resolve through its actual consumer, also avoiding an unrelated glob in
+    // the current checkout when a local build lives beneath this repository.
+    const requireGlob = profile === 'legacy-grunt'
+        ? createRequire(requireRelease.resolve('grunt')) : requireRelease;
+    const glob = requireGlob('glob');
     const globSync = glob.sync || glob.globSync;
     let patterns;
     const adjustments = [];
@@ -374,4 +379,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { inspectSource, expandSources, documentationArguments, parseArguments, buildEnvironment, buildVersionDocs };
+module.exports = { inspectSource, expandSources, concatenateLegacy, documentationArguments, parseArguments, buildEnvironment, buildVersionDocs };

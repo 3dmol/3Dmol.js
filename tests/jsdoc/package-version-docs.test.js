@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
+const { spawnSync } = require('node:child_process');
 const { JSDOM } = require('jsdom');
 const { packageVersionDocs } = require('../../scripts/package_version_docs.cjs');
 
@@ -236,4 +237,27 @@ test('repackages an existing snapshot without duplicating banners or changing th
     expect(await read('doc/_assets/runtime.js')).toBe(firstRuntime);
     expect((await document('doc/index.html')).querySelectorAll('[data-doc-version]')).toHaveLength(1);
     expect(await read('build/3Dmol-min.js')).toBe('/* exact release bundle */');
+});
+
+test('keeps static module specifiers valid and leaves URL-shaped object keys alone', async () => {
+    await write('doc/index.html', '<script type="module" src="/doc/_assets/runtime.mjs"></script>');
+    await write('doc/_assets/runtime.mjs', 'import value from "/doc/_assets/helper.mjs";\n'
+        + 'export { value } from "/doc/_assets/helper.mjs";\n'
+        + 'const labels = {"/doc/glviewer/": "Viewer"};\n');
+    await write('doc/_assets/helper.mjs', 'export const value = 1; export default value;');
+    await run();
+    const script = await read('doc/_assets/runtime.mjs');
+    expect(script).toContain('import value from "./helper.mjs"');
+    expect(script).toContain('export { value } from "./helper.mjs"');
+    expect(script).toContain('{"/doc/glviewer/": "Viewer"}');
+    const result = spawnSync(process.execPath, ['--check', path.join(destination, 'doc/_assets/runtime.mjs')], { encoding: 'utf8' });
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+});
+
+test('encodes shared release identifiers exactly once', async () => {
+    await write('doc/index.html', '<a href="/versions/3.0.0%2Bmeta/doc/">Release</a>');
+    await run();
+    expect((await document('doc/index.html')).querySelector('a').getAttribute('href'))
+        .toBe('../../3.0.0%2Bmeta/doc/index.html');
 });

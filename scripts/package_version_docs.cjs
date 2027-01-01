@@ -125,8 +125,14 @@ async function packageVersionDocs({ source, destination, version, basePath = '/v
         // The shared picker and links to other versions deliberately leave the
         // selected snapshot. Do not package them as release-local files.
         for (const archiveBase of new Set([basePath, '/versions/'])) {
-            const archivePath = pathname === archiveBase.replace(/\/$/, '') ? ''
+            let archivePath = pathname === archiveBase.replace(/\/$/, '') ? ''
                 : pathname.startsWith(archiveBase) ? pathname.slice(archiveBase.length) : null;
+            if (archivePath !== null) {
+                try { archivePath = decodeURIComponent(archivePath); } catch { continue; }
+                if (archivePath.split('/').includes('..') || /[\\\0]/.test(archivePath)) {
+                    throw new Error(`Invalid archive link in ${file}: ${value}`);
+                }
+            }
             if (archivePath !== null && !pathname.startsWith(prefix)
                 && (!archivePath || /^(?:index\.html|versions\.json)$/.test(archivePath)
                     || /^[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-+][^/]*)?\//.test(archivePath))) {
@@ -217,16 +223,25 @@ async function packageVersionDocs({ source, destination, version, basePath = '/v
             // Escaped quotes and control characters cannot form a standalone
             // file URL. Leave them to the historical program unchanged.
             if (/\\(?!\/)/.test(raw)) continue;
+            let left = match.index - 1, right = match.index + match[0].length;
+            while (left >= 0 && /\s/.test(text[left])) left--;
+            while (right < text.length && /\s/.test(text[right])) right++;
+            const before = text.slice(Math.max(0, left - 32), left + 1);
+            // Property names and static module specifiers require literal
+            // strings. Property names are identifiers rather than resource URLs.
+            if (/[{,]$/.test(before) && text[right] === ':') continue;
+            const moduleSpecifier = /\b(?:from|import)\s*$/.test(before) || /\brequire\s*\(\s*$/.test(before);
             const value = raw.replace(/\\\//g, '/');
-            const updated = await relocate(value, file, {
-                kind: 'script-reference', script: true, preserveRelative: true, scriptRoot: externalScript
+            let updated = await relocate(value, file, {
+                kind: 'script-reference', script: true, preserveRelative: true, scriptRoot: externalScript && !moduleSpecifier
             });
             if (updated === value) continue;
+            if (moduleSpecifier && !/^(?:[a-z][a-z0-9+.-]*:|\.{1,2}\/|\/)/i.test(updated)) updated = './' + updated;
             const literal = quote + updated.replace(/\\/g, '\\\\').replace(new RegExp(quote, 'g'), '\\' + quote) + quote;
             // Browser URL strings in external scripts resolve against the page,
             // not the script. Capture the snapshot root in each HTML document so
             // callbacks and scripts shared by nested pages use the same assets.
-            result += text.slice(end, match.index) + (externalScript
+            result += text.slice(end, match.index) + (externalScript && !moduleSpecifier
                 ? `new URL(${literal}, globalThis.__3dmolDocArchiveRoot).href` : literal);
             end = match.index + match[0].length;
         }
