@@ -58,6 +58,17 @@ test('uses a classic runtime and gives hydrated navigation the same portable URL
     expect(doc.querySelector('script[type="module"]')).toBeNull();
 });
 
+test.each(['/doc/', '/versions/3.0.0/doc/'])('preserves the version archive outside the documentation base %s', async basePath => {
+    const props = { i0: { nav: [{ href: '/versions/index.html', target: '_self' }] } };
+    await write('glviewer/index.html', '<a href="/versions/index.html" target="_self">Versions</a>'
+        + `<script type="application/json" data-island-props>${JSON.stringify(props)}</script>`);
+    await makePortable(destination, { basePath, scriptPath: '_assets/runtime.js' });
+    const doc = await document('glviewer/index.html');
+    expect(doc.querySelector('a').getAttribute('href')).toBe('/versions/index.html');
+    expect(doc.querySelector('a').target).toBe('_self');
+    expect(JSON.parse(doc.querySelector('[data-island-props]').textContent)).toEqual(props);
+});
+
 test('preserves legacy member redirects when opened as files', async () => {
     await write('glviewer/index.html');
     await write('GLViewer.html', '<title>Documentation moved</title>'

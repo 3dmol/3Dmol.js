@@ -70,3 +70,11 @@ remain useful for checking implementation details and release-specific signature
 After a theme upgrade, verify that every Markdown URL in `doc/llms.txt` resolves
 to a generated page and that no protected-HTML placeholders remain. Publish the
 Markdown files and `llms.txt` alongside the HTML, not just the rendered pages.
+
+## Release archives
+
+The **Versions** navigation link opens `/versions/index.html`. Generate that
+index and isolated release snapshots with `scripts/generate_versions.py`; see
+[the versioned documentation guide](../scripts/README-versions.md) for discovery,
+historical build profiles, validation, and publishing. Archives are kept outside
+`doc/`, which the normal documentation build replaces.

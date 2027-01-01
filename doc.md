@@ -46,6 +46,8 @@ Viewers can be embedded in an HTML document using a script and a sized container
 
 The [API index for agents](llms.txt) links to Markdown generated from the same source comments as this reference. It is a navigation entry point, not a separately maintained API description. Use the documentation and TypeScript declarations from the version of 3Dmol.js you are running; published development documentation may include APIs absent from an older release.
 
+Find documentation for published releases in the [version archive](/versions/index.html).
+
 #### Mouse Controls
 
 | Movement    | Mouse Input                                          | Touch Input          |

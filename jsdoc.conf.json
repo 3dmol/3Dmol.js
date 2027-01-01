@@ -63,6 +63,11 @@
                 "target": "_self"
             },
             {
+                "title": "Versions",
+                "link": "/versions/index.html",
+                "target": "_self"
+            },
+            {
                 "title": "GitHub",
                 "link": "https://github.com/3dmol/3Dmol.js",
                 "target": "_blank"

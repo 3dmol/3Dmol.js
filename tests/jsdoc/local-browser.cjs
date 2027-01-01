@@ -95,11 +95,13 @@ async function run(browser, baseUrl, label) {
 
     async function assertMenu(selector) {
         const links = await page.$$eval(`${selector} a`, nodes => nodes.map(node => ({
-            title: node.textContent.trim(), target: node.target, visible: !!node.getClientRects().length
+            title: node.textContent.trim(), target: node.target, href: node.getAttribute('href'),
+            visible: !!node.getClientRects().length
         })));
-        assert.deepEqual(links.map(link => link.title), ['Documentation', 'Tutorials', 'GitHub'], `${label}: menu links`);
+        assert.deepEqual(links.map(link => link.title), ['Documentation', 'Tutorials', 'Versions', 'GitHub'], `${label}: menu links`);
         assert.ok(links.every(link => link.visible), `${label}: menu links must be visible`);
-        assert.deepEqual(links.map(link => link.target), ['_self', '_self', '_blank'], `${label}: menu link targets`);
+        assert.deepEqual(links.map(link => link.target), ['_self', '_self', '_self', '_blank'], `${label}: menu link targets`);
+        assert.equal(links[2].href, '/versions/index.html', `${label}: Versions must point outside the documentation tree`);
     }
 
     async function clickMenuLink(selector, index) {

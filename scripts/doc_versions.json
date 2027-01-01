@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "profiles": {
+    "archived-output": {
+      "image": "node:24.0.0-bookworm",
+      "description": "Reuse documentation and bundles already present in the release tree."
+    },
+    "legacy-grunt": {
+      "image": "node:16.20.2-bullseye",
+      "description": "JavaScript sources, bundled 3Dmol-doc-template, and JSDoc 3."
+    },
+    "legacy-gulp": {
+      "image": "node:16.20.2-bullseye",
+      "description": "JavaScript sources and UI, bundled 3Dmol-doc-template, and JSDoc 3."
+    },
+    "jsdoc4-better-docs": {
+      "image": "node:20.19.0-bookworm",
+      "description": "TypeScript sources, JSDoc 4, and the historical better-docs template."
+    },
+    "jsdoc4-clean-theme": {
+      "image": "node:20.19.0-bookworm",
+      "description": "TypeScript sources, JSDoc 4, and the historical clean-jsdoc-theme template."
+    },
+    "modern-adapter": {
+      "image": "node:24.0.0-bookworm",
+      "description": "The release's local jsdoc publisher and its locked theme dependencies."
+    }
+  }
+}
