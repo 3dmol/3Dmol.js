@@ -3305,19 +3305,21 @@ void main() {
     const drawBuffers = gl2 ? null : gl.getExtension('WEBGL_draw_buffers');
     const framebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
     const viewport = gl.getParameter(gl.VIEWPORT);
-    const scissor = gl.getParameter(gl.SCISSOR_BOX);
     const scissorEnabled = gl.isEnabled(gl.SCISSOR_TEST);
     const ditherEnabled = gl.isEnabled(gl.DITHER);
-    const clearColor = gl.getParameter(gl.COLOR_CLEAR_VALUE);
+    // Reading back GL state can stall the page until the GPU process answers, so
+    // what is known here is set, not read: the scissor is always the viewport, the
+    // clear colour is the one this frame began with, and setTexture sets the pixel
+    // store before every upload, so its defaults will do.
+    const clearScale = this._transparencyMode === 'single' || this._premultipliedScene ? this._clearAlpha : 1;
     const attributes = gl.getParameter(gl.MAX_VERTEX_ATTRIBS);
     const textureUnits = gl2 ? gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS) : 0;
-    const pixelStore = [
-      gl.PACK_ALIGNMENT, gl.UNPACK_ALIGNMENT, gl.UNPACK_FLIP_Y_WEBGL,
-      gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,
+    const pixelStoreZero = [
+      gl.UNPACK_FLIP_Y_WEBGL, gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,
       ...(gl2 ? [gl2.PACK_ROW_LENGTH, gl2.PACK_SKIP_PIXELS, gl2.PACK_SKIP_ROWS,
         gl2.UNPACK_ROW_LENGTH, gl2.UNPACK_IMAGE_HEIGHT, gl2.UNPACK_SKIP_PIXELS,
         gl2.UNPACK_SKIP_ROWS, gl2.UNPACK_SKIP_IMAGES] : [])
-    ].map(parameter => [parameter, gl.getParameter(parameter)] as const);
+    ];
 
     const restore = () => {
       // A pass may have used its own VAO, or changed arrays unknown to our cache
@@ -3348,9 +3350,10 @@ void main() {
       gl.disable(gl.SAMPLE_COVERAGE);
       if (ditherEnabled) gl.enable(gl.DITHER); else gl.disable(gl.DITHER);
       // Keep the frame's premultiplied clear colour and its offscreen/grid clip.
-      gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
+      gl.clearColor(this._clearColor.r * clearScale, this._clearColor.g * clearScale,
+        this._clearColor.b * clearScale, this._clearAlpha);
       if (scissorEnabled) gl.enable(gl.SCISSOR_TEST); else gl.disable(gl.SCISSOR_TEST);
-      gl.scissor(scissor[0], scissor[1], scissor[2], scissor[3]);
+      gl.scissor(viewport[0], viewport[1], viewport[2], viewport[3]);
       gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
 
       if (gl2) {
@@ -3361,7 +3364,10 @@ void main() {
         gl2.bindBuffer(gl2.PIXEL_PACK_BUFFER, null);
         gl2.bindBuffer(gl2.PIXEL_UNPACK_BUFFER, null);
       }
-      for (const [parameter, value] of pixelStore) gl.pixelStorei(parameter, value);
+      for (const parameter of pixelStoreZero) gl.pixelStorei(parameter, 0);
+      gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
       gl.activeTexture(gl.TEXTURE0);
 
       // Both our offscreen target and the canvas are reused later in the frame.
