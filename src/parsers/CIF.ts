@@ -17,10 +17,40 @@ const fractionalToCartesian = function (
 };
 
 /**
- * Puts atoms specified in mmCIF fromat in str into atoms
+ * Parse a text CIF or mmCIF file (format `cif` or `mcif`).
  *
- * @param {string} str
- * @param {ParserOptionsSpec} options
+ * Each structural `data_` block is an independent dataset with its own crystal and symmetry
+ * metadata. A block can contain several models, such as an NMR ensemble,
+ * identified by `_atom_site.pdbx_PDB_model_num`. All structural data blocks are read;
+ * `multimodel` controls which models are read within each block.
+ *
+ * | Options | Returned atom arrays |
+ * | --- | --- |
+ * | Default | The first encountered model from each data block |
+ * | `multimodel: true` | Each model from each block, in block order and then first-encountered model order |
+ * | `multimodel: true, onemol: true` | One combined atom array per data block |
+ *
+ * Without a model-number column, the whole block is one model. `onemol` alone
+ * does not enable reading additional models. Bonds are assigned separately for
+ * each model before combining, so no bonds are inferred between ensemble members.
+ * Data blocks remain separate even with `onemol`, preserving their metadata.
+ *
+ * Viewer methods interpret these arrays as follows (with their default options):
+ *
+ * | Method | Result for CIF input |
+ * | --- | --- |
+ * | {@link GLViewer#addModel} | One viewer model, with the first model of each block as a separate frame |
+ * | {@link GLViewer#addModels} | A separate viewer model for every model in every block |
+ * | {@link GLViewer#addModelsAsFrames} | One viewer model, with every model in every block as a separate frame |
+ * | {@link GLViewer#addAsOneMolecule} | One viewer model, with the combined models of each block as a separate frame |
+ *
+ * A model with multiple frames initially displays only its first frame. Use
+ * {@link GLViewer#setFrame} or {@link GLViewer#animate} to display other frames.
+ *
+ * @param {string} str - CIF file contents.
+ * @param {ParserOptionsSpec} [options] - Parser options.
+ * @return {Array<Array<AtomSpec>>} Atom arrays with an aligned `modelData` array
+ * containing the crystal and symmetry metadata for each returned array.
  * @category Parsers
  */
 export function CIF(str: string, options: ParserOptionsSpec = {}) {

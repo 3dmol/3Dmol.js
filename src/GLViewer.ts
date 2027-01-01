@@ -4691,6 +4691,10 @@ export class GLViewer {
      * all structures are combined into one model, displayed together rather than
      * as animation frames. Use {@link GLViewer#addModels} for separate models.
      *
+     * Text CIF (`cif`/`mcif`) combines models within each data block only. Each
+     * block remains a separate frame of the returned model, initially displaying
+     * the first nonempty block. See {@link CIF} for data-block and ensemble behavior.
+     *
      * @param {string} data - Input data
      * @param {string} format - Input format (see {@link FileFormats})
      * @return {GLModel}

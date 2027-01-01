@@ -30,7 +30,7 @@ export { bondLength, setBondLength } from './utils/bondLength';
 * @prop cube Gaussian cube format
 * @prop gro Gromacs structure format, including atom coordinates.
 * @prop lammpstrj LAMMPS trajectory format
-* @prop mcif,cif Crystallographic Information File, including macromolecular mmCIF
+* @prop mcif,cif Crystallographic Information File, including macromolecular mmCIF. See {@link CIF} for data-block and ensemble loading options.
 * @prop mmtf Macromolecular Transmission Format (binary data)
 * @prop mol2 Sybyl Mol2 format
 * @prop pdb The venerable Protein Data Bank format

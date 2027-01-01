@@ -18,9 +18,13 @@ import { AtomStyleSpec } from "GLModel";
     /** Scale applied to the atom displacement vectors. */
     amplitude?: number
   };
-  /** Read multiple models when supported by the input format. */
+  /** Read multiple models when supported by the input format.
+   * For text cif/mcif, read every model within each data block; all structural blocks
+   * are read regardless of this option. See {@link CIF}. */
   multimodel?: boolean;
-  /** Combine parsed models into one atom list when supported by the format, typically together with multimodel. */
+  /** Combine parsed models into one atom list when supported by the format, typically together with multimodel.
+   * For text cif/mcif, combine only models within the same data block; separate
+   * data blocks retain separate atom lists and metadata. See {@link CIF}. */
   onemol?: boolean;
   /** Retain hydrogens in parsers that can strip them. Defaults to false for pdb/pdbqt, mmtf, and bcif, and true for sdf and mol2. Other parsers may always retain hydrogens. */
   keepH?: boolean;
