@@ -100,7 +100,7 @@ export class Renderer {
   private _oldLineWidth = null;
   /** Passes that draw themselves (GLViewer.addOwnPass); none by default. Each is called once a frame after the opaque objects, with the frame's
    * framebuffer (colour and depth) bound, so what it draws meets the scene's depth. */
-  ownPasses: Array<(info: { gl: WebGL2RenderingContext, framebuffer: WebGLFramebuffer | null, viewport: Int32Array }) => void> = [];
+  ownPasses: Array<(info: { gl: WebGLRenderingContext | WebGL2RenderingContext, framebuffer: WebGLFramebuffer | null, viewport: Int32Array }) => void> = [];
   private _viewportWidth = 0;
   private _viewportHeight = 0;
   private _currentWidth = 0;
@@ -3295,34 +3295,97 @@ void main() {
     }
   }
 
-  /** The passes that draw themselves, into the frame's framebuffer. A pass may change any GL state: the frame's framebuffer and viewport
-   * are bound again after each; after them all, the state this renderer caches is forgotten, as renderSprites does, and the state it relies
-   * on without setting is put back: its defaults (setDefaultGLState), depth and colour writes on, and no vertex array bound. */
+  /** Restore the renderer's drawing state after each external pass, including a
+   * failed pass. Passes own their GL resources and must finish active operations;
+   * restoring bindings cannot repair changes to renderer-owned GL objects. */
   private renderOwnPasses() {
-    const gl = this._gl as WebGL2RenderingContext;
-    const framebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING), viewport = gl.getParameter(gl.VIEWPORT);
+    const gl = this._gl;
+    const gl2 = this.isWebGL1() ? null : gl as WebGL2RenderingContext;
+    const vertexArrays = gl2 ? null : gl.getExtension('OES_vertex_array_object');
+    const drawBuffers = gl2 ? null : gl.getExtension('WEBGL_draw_buffers');
+    const framebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    const viewport = gl.getParameter(gl.VIEWPORT);
+    const scissor = gl.getParameter(gl.SCISSOR_BOX);
+    const scissorEnabled = gl.isEnabled(gl.SCISSOR_TEST);
+    const ditherEnabled = gl.isEnabled(gl.DITHER);
+    const clearColor = gl.getParameter(gl.COLOR_CLEAR_VALUE);
+    const attributes = gl.getParameter(gl.MAX_VERTEX_ATTRIBS);
+    const textureUnits = gl2 ? gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS) : 0;
+    const pixelStore = [
+      gl.PACK_ALIGNMENT, gl.UNPACK_ALIGNMENT, gl.UNPACK_FLIP_Y_WEBGL,
+      gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,
+      ...(gl2 ? [gl2.PACK_ROW_LENGTH, gl2.PACK_SKIP_PIXELS, gl2.PACK_SKIP_ROWS,
+        gl2.UNPACK_ROW_LENGTH, gl2.UNPACK_IMAGE_HEIGHT, gl2.UNPACK_SKIP_PIXELS,
+        gl2.UNPACK_SKIP_ROWS, gl2.UNPACK_SKIP_IMAGES] : [])
+    ].map(parameter => [parameter, gl.getParameter(parameter)] as const);
+
+    const restore = () => {
+      // A pass may have used its own VAO, or changed arrays unknown to our cache
+      // on the default VAO. Geometry is rebound on the next renderer draw.
+      if (gl2) gl2.bindVertexArray(null);
+      else vertexArrays?.bindVertexArrayOES(null);
+      for (let i = 0; i < attributes; i++) {
+        gl.disableVertexAttribArray(i);
+        this._extInstanced?.vertexAttribDivisorANGLE(i, 0);
+      }
+      this._enabledAttributes = {};
+      this._currentGeometryGroupHash = -1;
+      this._currentProgram = this._currentCamera = null;
+      this._currentMaterialId = -1;
+      this._oldDepthWrite = this._oldDepthTest = -1;
+      this._oldDoubleSided = this._oldFlipSided = -1;
+      this._oldLineWidth = this._oldPolygonOffset = null;
+      this._lightsNeedUpdate = true;
+
+      this.setDefaultGLState();
+      gl.depthMask(true);
+      gl.colorMask(true, true, true, true);
+      gl.depthRange(0, 1);
+      gl.disable(gl.STENCIL_TEST);
+      gl.disable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(0, 0);
+      gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+      gl.disable(gl.SAMPLE_COVERAGE);
+      if (ditherEnabled) gl.enable(gl.DITHER); else gl.disable(gl.DITHER);
+      // Keep the frame's premultiplied clear colour and its offscreen/grid clip.
+      gl.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
+      if (scissorEnabled) gl.enable(gl.SCISSOR_TEST); else gl.disable(gl.SCISSOR_TEST);
+      gl.scissor(scissor[0], scissor[1], scissor[2], scissor[3]);
+      gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+
+      if (gl2) {
+        gl2.disable(gl2.RASTERIZER_DISCARD);
+        // Samplers override texture parameters; PBOs and pixel-store offsets
+        // change subsequent label/volume uploads and exact-mode depth readback.
+        for (let i = 0; i < textureUnits; i++) gl2.bindSampler(i, null);
+        gl2.bindBuffer(gl2.PIXEL_PACK_BUFFER, null);
+        gl2.bindBuffer(gl2.PIXEL_UNPACK_BUFFER, null);
+      }
+      for (const [parameter, value] of pixelStore) gl.pixelStorei(parameter, value);
+      gl.activeTexture(gl.TEXTURE0);
+
+      // Both our offscreen target and the canvas are reused later in the frame.
+      // Re-enable their colour output if a pass selected NONE for either one.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (gl2) { gl2.drawBuffers([gl.BACK]); gl2.readBuffer(gl.BACK); }
+      else drawBuffers?.drawBuffersWEBGL([gl.BACK]);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      if (framebuffer) {
+        if (gl2) { gl2.drawBuffers([gl.COLOR_ATTACHMENT0]); gl2.readBuffer(gl.COLOR_ATTACHMENT0); }
+        else drawBuffers?.drawBuffersWEBGL([gl.COLOR_ATTACHMENT0]);
+      }
+    };
+
+    // Registration changes are only supported between frames, not inside a pass.
     for (const pass of this.ownPasses) {
       try {
-        pass({ gl, framebuffer, viewport });
+        pass({ gl, framebuffer, viewport: new Int32Array(viewport) });
       } catch (e) {
         console.error('3Dmol: an own pass failed', e);
+      } finally {
+        restore();
       }
-      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-      gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
     }
-    this._currentGeometryGroupHash = -1;
-    this._currentProgram = null;
-    this._currentCamera = null;
-    this._oldDepthWrite = -1;
-    this._oldDepthTest = -1;
-    this._oldDoubleSided = -1;
-    this._oldFlipSided = -1;
-    this._currentMaterialId = -1;
-    this._lightsNeedUpdate = true;
-    this.setDefaultGLState();
-    gl.depthMask(true);
-    gl.colorMask(true, true, true, true);
-    if (!this.isWebGL1()) gl.bindVertexArray(null);
   }
 
   private renderSprites(scene, camera, inFront) {
