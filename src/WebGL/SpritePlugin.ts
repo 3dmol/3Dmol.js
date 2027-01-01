@@ -182,6 +182,9 @@ export class SpritePlugin {
         this.drawSprites(sprites, scene, camera, viewportWidth, viewportHeight, inFront);
       }
     } finally {
+      // A nested texture callback returns to an outer sprite draw that still
+      // needs these arrays. Only the outermost populated pass releases them.
+      if (!nested && sprites.length && this.gl) this.disableAttributes();
       // Removed labels must not be retained between frames, including after errors.
       sprites.length = 0;
       this.rendering = nested;
@@ -375,6 +378,7 @@ export class SpritePlugin {
     if (this.disposed) return;
     this.disposed = true;
     if (this.gl) {
+      this.disableAttributes();
       if (this.sprite.vertexBuffer) this.gl.deleteBuffer(this.sprite.vertexBuffer);
       if (this.sprite.elementBuffer) this.gl.deleteBuffer(this.sprite.elementBuffer);
       if (this.sprite.program) this.gl.deleteProgram(this.sprite.program);
@@ -386,6 +390,12 @@ export class SpritePlugin {
     this.renderList.length = 0;
     this.renderer = undefined;
     this.gl = undefined;
+  }
+
+  private disableAttributes() {
+    const { position, uv } = this.sprite.attributes;
+    if (position >= 0) this.gl.disableVertexAttribArray(position);
+    if (uv >= 0) this.gl.disableVertexAttribArray(uv);
   }
 
   private createProgram(shader: Shader, precision: number): WebGLProgram {

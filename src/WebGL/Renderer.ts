@@ -305,6 +305,7 @@ export class Renderer {
     this._weightedAlphaMax = undefined;
 
     if (this._gl) {
+      this.disableAttributes();
       for (const entry of this._programs) this._gl.deleteProgram(entry.program);
       for (const texture of [this._targetTexture, this._depthTexture, this._shadingTexture, this._scratchTexture]) {
         if (texture) this._gl.deleteTexture(texture);
@@ -920,7 +921,7 @@ export class Renderer {
     // Attributes left on by mesh draws may point at freed buffers.
     this.disableAttributes();
     this._gl.bindBuffer(this._gl.ARRAY_BUFFER, this._screenQuadVBO);
-    this._gl.enableVertexAttribArray(this._aovertexattribpos);
+    this.enableAttribute(this._aovertexattribpos);
     this._gl.vertexAttribPointer(this._aovertexattribpos, 2, this._gl.FLOAT, false, 0, 0);
 
     this._gl.activeTexture(this._gl.TEXTURE0);
@@ -948,7 +949,7 @@ export class Renderer {
 
     this.disableAttributes();
     this._gl.bindBuffer(this._gl.ARRAY_BUFFER, this._screenQuadVBO);
-    this._gl.enableVertexAttribArray(this._blurvertexattribpos);
+    this.enableAttribute(this._blurvertexattribpos);
     this._gl.vertexAttribPointer(this._blurvertexattribpos, 2, this._gl.FLOAT, false, 0, 0);
 
     this._gl.activeTexture(this._gl.TEXTURE0);
@@ -1872,7 +1873,7 @@ void main() {
     // bind vertexarray buffer and texture
     this.disableAttributes();
     this._gl.bindBuffer(this._gl.ARRAY_BUFFER, this._screenQuadVBO);
-    this._gl.enableVertexAttribArray(vertexPosition);
+    this.enableAttribute(vertexPosition);
     this._gl.vertexAttribPointer(vertexPosition, 2, this._gl.FLOAT, false, 0, 0);
 
     this._gl.activeTexture(this._gl.TEXTURE0);
@@ -2070,6 +2071,9 @@ void main() {
   }
 
   private deallocateGeometry(geometry) {
+    // Deleted buffers leave their attribute arrays enabled, even for programs
+    // that do not use them. Clear those arrays before releasing the buffers.
+    this.disableAttributes();
     geometry.__webglInit = undefined;
     const bufferNames = [
       "__webglVertexBuffer", "__webglColorBuffer", "__webglAlphaBuffer",
@@ -3287,6 +3291,9 @@ void main() {
   }
 
   private renderSprites(scene, camera, inFront) {
+    // Sprites bind their own position/UV arrays. Mesh arrays must not survive
+    // into this pass, including on WebGL1 where there is no screen-quad pass.
+    this.disableAttributes();
     // Reset state once regardless
     // This should also fix cartoon render bug (after transparent surface
     // render)
