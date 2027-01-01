@@ -127,12 +127,27 @@ Source layout matters as well as version: `2.0.0-rc.1`, for example, places its
 package under `packages/3Dmol/`. Dependency versions and any compatibility
 adjustments belong to the build recipe. Historical lockfiles should retain their
 resolved Git dependency commits even when `package.json` names a moving branch.
+For legacy Grunt/Gulp releases without a lockfile, `doc_versions.json` pins
+JSDoc 3.6.7, TaffyDB 2.6.2, and Underscore 1.13.1. These are the versions in the
+1.8.0 lockfile, whose template is identical to 1.3.7's. The pins prevent open-ended
+JSDoc ranges from selecting an incompatible major version and explicitly supply
+the template's imports. The temporary package changes are recorded and restored
+after installation; the reconstructed lockfile accompanies the snapshot. Locked
+releases continue to use their original dependency resolutions.
 The 3.0.0 build temporarily pins its `glob` override to the already locked version
 to avoid npm resolving a newer override during `npm ci`. This adjustment is
 recorded in the manifest; the original package file is restored and the lockfile
 is preserved.
 If that publisher's required license sidecar is absent, the builder reconstructs
 it from the release and production-dependency notices and records those sources.
+For the `better-docs` 2.7.2 theme used by 2.0.0–2.0.3, the builder temporarily
+conditions the component-script include on actual component doclets. The theme
+otherwise requests `doc/build/entry.js` even when its component bundler produces
+nothing. The original template is restored after rendering, and genuinely missing
+component bundles still fail packaging validation.
+The same theme includes CSS for an optional landing page whose images were never
+shipped. When that landing page is disabled, only its missing-image rules are
+removed from generated CSS; active documentation styles remain unchanged.
 
 Ordinary build runs treat existing snapshots as immutable. They are reused when their source identity,
 hosting URL, and recorded file checksums match. The build recipe digest is

@@ -7,10 +7,20 @@
     },
     "legacy-grunt": {
       "image": "node:16.20.2-bullseye",
+      "unlockedDevDependencies": {
+        "jsdoc": "3.6.7",
+        "taffydb": "2.6.2",
+        "underscore": "1.13.1"
+      },
       "description": "JavaScript sources, bundled 3Dmol-doc-template, and JSDoc 3."
     },
     "legacy-gulp": {
       "image": "node:16.20.2-bullseye",
+      "unlockedDevDependencies": {
+        "jsdoc": "3.6.7",
+        "taffydb": "2.6.2",
+        "underscore": "1.13.1"
+      },
       "description": "JavaScript sources and UI, bundled 3Dmol-doc-template, and JSDoc 3."
     },
     "jsdoc4-better-docs": {

@@ -72,13 +72,32 @@ function run(command, args, cwd, commands) {
     if (result.status !== 0) throw new Error(`${command} exited with ${result.status ?? result.signal}`);
 }
 
-function installDependencies(root, locked, commands, manifest) {
+function installDependencies(root, locked, commands, manifest, profile) {
     const packageFile = path.join(root, 'package.json');
     const original = fs.readFileSync(packageFile, 'utf8');
     const pkg = JSON.parse(original);
     const lockFile = path.join(root, 'package-lock.json');
     const originalLock = locked ? fs.readFileSync(lockFile, 'utf8') : null;
     const lock = locked ? JSON.parse(originalLock) : null;
+    const adjustments = [];
+    // Unlocked legacy releases either omit JSDoc or allow all newer majors.
+    // Their bundled template requires the JSDoc 3 API and these direct imports.
+    // Use the compatible toolchain recorded by the later, identical template.
+    if (!locked) {
+        const pins = profiles.profiles[profile]?.unlockedDevDependencies || {};
+        for (const [name, version] of Object.entries(pins)) {
+            const field = Object.prototype.hasOwnProperty.call(pkg.dependencies || {}, name)
+                ? 'dependencies' : 'devDependencies';
+            pkg[field] ||= {};
+            const previous = pkg[field][name] ?? null;
+            if (previous === version) continue;
+            pkg[field][name] = version;
+            adjustments.push({
+                file: 'package.json', field: `${field}.${name}`, from: previous, to: version, temporary: true,
+                reason: 'Use the legacy template toolchain when no historical lockfile exists.'
+            });
+        }
+    }
     // The 3.0.0 lock retains nested pre-override glob versions. Recent npm
     // re-resolves this range during ci, then rejects the unchanged locked root.
     // Freeze this known combination to its original resolution for installation.
@@ -87,11 +106,14 @@ function installDependencies(root, locked, commands, manifest) {
         && lock?.packages?.['node_modules/glob']?.version === '14.0.6';
     if (adjust) {
         pkg.overrides[globOverride] = '14.0.6';
-        manifest.installAdjustments = [{
+        adjustments.push({
             file: 'package.json', field: `overrides.${globOverride}`,
             from: '^14.0.5', to: '14.0.6', temporary: true,
             reason: 'Prevent npm ci from re-resolving the override beyond its original locked version.'
-        }];
+        });
+    }
+    if (adjustments.length) {
+        manifest.installAdjustments = adjustments;
         fs.writeFileSync(packageFile, JSON.stringify(pkg, null, 2) + '\n');
     }
     try {
@@ -100,7 +122,7 @@ function installDependencies(root, locked, commands, manifest) {
             throw new Error('npm ci changed the original release lockfile');
         }
     } finally {
-        if (adjust) fs.writeFileSync(packageFile, original);
+        if (adjustments.length) fs.writeFileSync(packageFile, original);
     }
 }
 
@@ -303,6 +325,60 @@ function documentationArguments(root, info) {
     return args;
 }
 
+function prepareDocumentationTemplate(source, root, profile, manifest) {
+    if (profile !== 'jsdoc4-better-docs') return () => {};
+    const packageFile = resolveFrom(root, 'better-docs/package.json');
+    if (readJson(packageFile).version !== '2.7.2') return () => {};
+    const head = path.join(path.dirname(packageFile), 'tmpl/head.tmpl');
+    const original = fs.readFileSync(head, 'utf8');
+    const include = '<script src="./build/entry.js"></script>';
+    if (!original.includes(include)) return () => {};
+    const relative = path.relative(fs.realpathSync(source), fs.realpathSync(head));
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+        throw new Error('Historical template must be installed inside the disposable release checkout');
+    }
+    // This theme skips its component bundler when there are no component
+    // doclets, but its head template still requests the nonexistent entry.js.
+    // Use the same predicate as the publisher so real component bundles remain
+    // required. Restore the installed template even if JSDoc fails.
+    const conditional = "<?js if (this.find({kind: 'class', component: {isUndefined: false}}).length) { ?>\n"
+        + include + '\n<?js } ?>';
+    fs.writeFileSync(head, original.replace(include, conditional));
+    manifest.documentationAdjustments = [{
+        kind: 'better-docs-optional-component-entry', file: relative, temporary: true,
+        reason: 'Include the component bundle only when the publisher has component doclets.'
+    }];
+    return () => fs.writeFileSync(head, original);
+}
+
+function finishDocumentationAssets(root, profile, manifest) {
+    if (profile !== 'jsdoc4-better-docs' || versionOf(root, 'better-docs') !== '2.7.2') return;
+    const config = readJson(path.join(root, 'jsdoc.conf.json'));
+    const options = config.templates?.betterDocs || config.templates?.['better-docs'] || {};
+    if (options.landing) return;
+    const cssFile = path.join(root, 'doc/styles/app.min.css');
+    if (!fs.existsSync(cssFile)) return;
+    const original = fs.readFileSync(cssFile, 'utf8');
+    const removed = [];
+    // The same theme ships unused landing-page rules referencing images absent
+    // from its package. Remove only those rules when no landing page is enabled;
+    // active documentation styles and all other missing assets remain checked.
+    const updated = original.replace(/([^{}]+)\{([^{}]*)\}/g, (rule, selectors, declarations) => {
+        if (!selectors.split(',').every(selector => /^body\.landing(?![\w-])/.test(selector.trim()))) return rule;
+        const asset = declarations.match(/url\(["']?(\.\.\/images\/(?:logo\.svg|check\.svg|map\.svg|bg-crud\.png|bg-filter\.png))["']?\)/);
+        if (!asset || fs.existsSync(path.resolve(path.dirname(cssFile), asset[1]))) return rule;
+        removed.push(selectors.trim());
+        return '';
+    });
+    if (!removed.length) return;
+    fs.writeFileSync(cssFile, updated);
+    manifest.documentationAdjustments ||= [];
+    manifest.documentationAdjustments.push({
+        kind: 'better-docs-unused-landing-styles', file: 'doc/styles/app.min.css', selectors: removed,
+        reason: 'Omit missing-image rules for the disabled optional landing page.'
+    });
+}
+
 function buildVersionDocs(options) {
     const source = path.resolve(options.source);
     const info = inspectSource(source, options.profile);
@@ -323,17 +399,24 @@ function buildVersionDocs(options) {
             const locked = fs.existsSync(path.join(installRoot, 'package-lock.json'));
             manifest.install = options.skipInstall ? 'existing-dependencies' : locked ? 'npm-ci' : 'npm-install-without-original-lockfile';
             if (!options.skipInstall) {
-                installDependencies(installRoot, locked, commands, manifest);
+                installDependencies(installRoot, locked, commands, manifest, info.profile);
             }
             manifest.bundles = ensureBundles(root, info.profile, commands);
             const jsdoc = resolveFrom(root, 'jsdoc/jsdoc.js');
             if (info.profile === 'modern-adapter') fs.rmSync(path.join(root, 'doc'), { recursive: true, force: true });
             // JSDoc versions that log unhandled promise rejections can otherwise
             // exit successfully after an async template produces only partial output.
-            run(process.execPath, ['--unhandled-rejections=strict', jsdoc, ...documentationArguments(root, info)], root, commands);
+            const restoreTemplate = prepareDocumentationTemplate(source, root, info.profile, manifest);
+            try {
+                run(process.execPath, ['--unhandled-rejections=strict', jsdoc, ...documentationArguments(root, info)], root, commands);
+            } finally {
+                restoreTemplate();
+            }
+            finishDocumentationAssets(root, info.profile, manifest);
             validatePublisherOutput(root);
             manifest.documentationPackages = Object.fromEntries(
-                ['jsdoc', 'better-docs', 'clean-jsdoc-theme', '@jsdoc/salty', 'typescript']
+                (info.profile.startsWith('legacy-') ? ['jsdoc', 'taffydb', 'underscore']
+                    : ['jsdoc', 'better-docs', 'clean-jsdoc-theme', '@jsdoc/salty', 'typescript'])
                     .map(name => [name, versionOf(root, name)]).filter(([, version]) => version));
             if (!locked && fs.existsSync(path.join(installRoot, 'package-lock.json'))) {
                 // Keep reconstructed dependency resolutions with the artifact.
@@ -379,4 +462,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { inspectSource, expandSources, concatenateLegacy, documentationArguments, parseArguments, buildEnvironment, buildVersionDocs };
+module.exports = { inspectSource, expandSources, concatenateLegacy, documentationArguments, prepareDocumentationTemplate, finishDocumentationAssets, parseArguments, buildEnvironment, buildVersionDocs };

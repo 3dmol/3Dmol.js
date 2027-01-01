@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const {
-    inspectSource, expandSources, concatenateLegacy, documentationArguments, parseArguments
+    inspectSource, expandSources, concatenateLegacy, documentationArguments, prepareDocumentationTemplate, finishDocumentationAssets, parseArguments
 } = require('../../scripts/build_version_docs.cjs');
 
 let directory;
@@ -101,6 +101,59 @@ test('rejects missing CLI values instead of treating another flag as a path', ()
     expect(() => parseArguments(['--source', directory, '--unknown'])).toThrow('Unknown argument');
 });
 
+test('better-docs includes its optional bundle only for actual component doclets', () => {
+    fixture('./node_modules/better-docs');
+    write('node_modules/better-docs/package.json', { name: 'better-docs', version: '2.7.2' });
+    const original = '<head><script src="./build/entry.js"></script><script src="scripts/app.js"></script></head>';
+    const head = write('node_modules/better-docs/tmpl/head.tmpl', original);
+    const manifest = {};
+    const restore = prepareDocumentationTemplate(directory, directory, 'jsdoc4-better-docs', manifest);
+    const render = require('underscore').template(fs.readFileSync(head, 'utf8'), {
+        evaluate: /<\?js([\s\S]+?)\?>/g, interpolate: /<\?js=([\s\S]+?)\?>/g
+    });
+    const find = jest.fn(() => []);
+    const withoutComponents = render.call({ find });
+    expect(withoutComponents).not.toContain('build/entry.js');
+    expect(withoutComponents).toContain('scripts/app.js');
+    expect(find).toHaveBeenCalledWith({ kind: 'class', component: { isUndefined: false } });
+    expect(render.call({ find: () => [{ component: { type: 'react' } }] })).toContain('build/entry.js');
+    expect(manifest.documentationAdjustments[0].kind).toBe('better-docs-optional-component-entry');
+    restore();
+    expect(fs.readFileSync(head, 'utf8')).toBe(original);
+});
+
+test('restores the historical better-docs template when rendering fails', () => {
+    fixture('./node_modules/better-docs');
+    write('src/index.ts');
+    write('build/3Dmol-min.js', 'window.$3Dmol = {};');
+    write('node_modules/better-docs/package.json', { name: 'better-docs', version: '2.7.2' });
+    const original = '<script src="./build/entry.js"></script>';
+    const head = write('node_modules/better-docs/tmpl/head.tmpl', original);
+    write('node_modules/jsdoc/package.json', { name: 'jsdoc', version: '4.0.0' });
+    write('node_modules/jsdoc/jsdoc.js', 'throw new Error("Fixture publisher failure");');
+    const result = spawnSync(process.execPath, [
+        path.resolve(__dirname, '../../scripts/build_version_docs.cjs'), '--source', directory, '--skip-install'
+    ], { encoding: 'utf8' });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('Fixture publisher failure');
+    expect(fs.readFileSync(head, 'utf8')).toBe(original);
+});
+
+test.each([false, true])('better-docs prunes only unused missing-image rules (landing=%s)', landing => {
+    fixture('./node_modules/better-docs');
+    write('jsdoc.conf.json', { templates: { 'better-docs': { landing } } });
+    write('node_modules/better-docs/package.json', { name: 'better-docs', version: '2.7.2' });
+    const unused = 'body.landing .image img{content:url("../images/logo.svg")}';
+    const active = 'body.layout .image img{content:url("../images/logo.svg")}';
+    const supplied = 'body.landing .credentials{background:url("../images/map.svg")}';
+    write('doc/images/map.svg', '<svg/>');
+    const css = write('doc/styles/app.min.css', '@media screen{' + unused + supplied + '}' + active);
+    const manifest = {};
+    finishDocumentationAssets(directory, 'jsdoc4-better-docs', manifest);
+    expect(fs.readFileSync(css, 'utf8')).toBe('@media screen{' + (landing ? unused : '') + supplied + '}' + active);
+    expect(manifest.documentationAdjustments?.[0].selectors).toEqual(landing ? undefined : ['body.landing .image img']);
+});
+
 test('a locked build disables lifecycle scripts and records the successful pipeline', () => {
     fixture('./node_modules/clean-jsdoc-theme');
     const originalPackage = JSON.stringify({
@@ -154,6 +207,61 @@ test('a locked build disables lifecycle scripts and records the successful pipel
         bundles: { kind: 'existing' }, documentationPackages: { jsdoc: '4.0.0', 'clean-jsdoc-theme': '5.2.1' },
         installAdjustments: [expect.objectContaining({ from: '^14.0.5', to: '14.0.6', temporary: true })]
     });
+});
+
+test.each([
+    ['legacy-grunt', false], ['legacy-gulp', false],
+    ['legacy-grunt', true], ['legacy-gulp', true]
+])('legacy dependency reconstruction preserves locked environments (%s, locked=%s)', (profile, locked) => {
+    fixture('3Dmol-doc-template');
+    write(profile === 'legacy-grunt' ? 'Gruntfile.js' : 'gulpfile.js');
+    write('3Dmol/glviewer.js', '/** Historical viewer. */');
+    write('build/3Dmol-min.js', 'window.$3Dmol = {};');
+    const historical = locked
+        ? { jsdoc: '3.6.4', taffydb: '2.6.2', underscore: '1.10.2' }
+        : { jsdoc: '>=3.5.5' };
+    const original = JSON.stringify({ name: '3dmol', version: '1.3.7',
+        devDependencies: { grunt: '^1.0.2', ...historical } });
+    write('package.json', original);
+    const lock = JSON.stringify({ lockfileVersion: 3, packages: { '': { devDependencies: historical } } });
+    if (locked) write('package-lock.json', lock);
+    const expected = locked ? historical : { jsdoc: '3.6.7', taffydb: '2.6.2', underscore: '1.13.1' };
+    for (const [name, version] of Object.entries(expected)) {
+        write(`node_modules/${name}/package.json`, { name, version });
+    }
+    write('node_modules/jsdoc/jsdoc.js', `
+        require('fs').mkdirSync('doc', {recursive:true});
+        require('fs').writeFileSync('doc/index.html', '<title>Legacy docs</title>');
+    `);
+    const npm = write('bin/npm', `#!${process.execPath}
+        const fs = require('fs');
+        if (process.argv[2] === '--version') console.log('8.19.4');
+        else {
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            fs.writeFileSync('install-observation.json', JSON.stringify({command:process.argv[2], pkg}));
+            if (!fs.existsSync('package-lock.json')) fs.writeFileSync('package-lock.json',
+                JSON.stringify({lockfileVersion:3, packages:{'':pkg}}));
+        }
+    `);
+    fs.chmodSync(npm, 0o755);
+    const result = spawnSync(process.execPath, [
+        path.resolve(__dirname, '../../scripts/build_version_docs.cjs'), '--source', directory
+    ], { encoding: 'utf8', env: { ...process.env, PATH: path.dirname(npm) + path.delimiter + process.env.PATH } });
+    expect(result.status).toBe(0);
+    const observation = JSON.parse(fs.readFileSync(path.join(directory, 'install-observation.json'), 'utf8'));
+    expect(observation.command).toBe(locked ? 'ci' : 'install');
+    expect(observation.pkg.devDependencies).toEqual({ grunt: '^1.0.2', ...expected });
+    expect(fs.readFileSync(path.join(directory, 'package.json'), 'utf8')).toBe(original);
+    const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'doc-build-manifest.json'), 'utf8'));
+    expect(manifest.documentationPackages).toEqual(expected);
+    if (locked) {
+        expect(fs.readFileSync(path.join(directory, 'package-lock.json'), 'utf8')).toBe(lock);
+        expect(manifest.installAdjustments).toBeUndefined();
+    } else {
+        expect(manifest.installAdjustments).toHaveLength(3);
+        const reconstructed = JSON.parse(fs.readFileSync(path.join(directory, 'doc-reconstructed-package-lock.json'), 'utf8'));
+        expect(reconstructed.packages[''].devDependencies).toEqual({ grunt: '^1.0.2', ...expected });
+    }
 });
 
 test('an async template failure fails the build even when JSDoc handles rejections', () => {

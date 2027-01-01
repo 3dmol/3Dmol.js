@@ -157,12 +157,15 @@ test('preserves module identifiers in historical documentation libraries', async
     expect(await read('doc/scripts/URI.js')).toBe(library);
 });
 
-test('reports historical broken navigation but rejects missing executable assets', async () => {
-    await write('doc/index.html', '<a href="MissingType.html">Missing old API</a><script src="/build/3Dmol.ui-min.js"></script>');
-    await expect(run()).rejects.toThrow('missing asset target build/3Dmol.ui-min.js');
+test.each([
+    ['/build/3Dmol.ui-min.js', 'build/3Dmol.ui-min.js'],
+    ['./build/entry.js', 'doc/build/entry.js']
+])('reports historical broken navigation but rejects missing executable asset %s', async (url, target) => {
+    await write('doc/index.html', `<a href="MissingType.html">Missing old API</a><script src="${url}"></script>`);
+    await expect(run()).rejects.toThrow(`missing asset target ${target}`);
     const report = JSON.parse(await read('packaging-report.json'));
     expect(report.warnings).toEqual(['doc/index.html: missing navigation target doc/MissingType.html']);
-    expect(report.failures).toEqual(['doc/index.html: missing asset target build/3Dmol.ui-min.js']);
+    expect(report.failures).toEqual([`doc/index.html: missing asset target ${target}`]);
 });
 
 test('does not overwrite an existing archive', async () => {
