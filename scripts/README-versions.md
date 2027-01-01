@@ -117,7 +117,7 @@ families include:
 
 | Source layout and configuration | Documentation build |
 | --- | --- |
-| Releases containing committed documentation and bundles | Preserve that release's generated output |
+| Releases containing committed documentation | Preserve that release's generated documentation; reuse its library or reconstruct it from the original Grunt sources |
 | Early JavaScript releases under `3Dmol/` | JSDoc 3 with the bundled `3Dmol-doc-template`, originally invoked through Grunt or Gulp |
 | TypeScript releases using `better-docs` | JSDoc 4 with the historical template and TypeScript plugin |
 | Releases using `clean-jsdoc-theme` | JSDoc 4 with that release's theme and TypeScript plugin |
@@ -134,6 +134,13 @@ JSDoc ranges from selecting an incompatible major version and explicitly supply
 the template's imports. The temporary package changes are recorded and restored
 after installation; the reconstructed lockfile accompanies the snapshot. Locked
 releases continue to use their original dependency resolutions.
+The earliest Grunt releases require separate WebGL and API concatenation steps.
+The builder follows those prerequisites and corrects the historical
+`3Dmol/3Dmol.js` input to the tracked `3Dmol/3dmol.js` spelling. Both the source
+lists and the correction are recorded in the build manifest. This also supplies
+the missing library for 1.0.2 without reinstalling dependencies or regenerating
+its committed documentation. Reconstructed libraries use the original source
+order and provide an unminified `3Dmol-min.js` alias for historical example URLs.
 The 3.0.0 build temporarily pins its `glob` override to the already locked version
 to avoid npm resolving a newer override during `npm ci`. This adjustment is
 recorded in the manifest; the original package file is restored and the lockfile

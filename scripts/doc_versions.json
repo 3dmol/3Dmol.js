@@ -3,7 +3,7 @@
   "profiles": {
     "archived-output": {
       "image": "node:24.0.0-bookworm",
-      "description": "Reuse documentation and bundles already present in the release tree."
+      "description": "Reuse committed documentation and its bundles, reconstructing a missing library from the original Grunt sources when available."
     },
     "legacy-grunt": {
       "image": "node:16.20.2-bullseye",

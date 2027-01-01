@@ -96,6 +96,71 @@ test('legacy Grunt bundles use its nested glob instead of an ancestor checkout d
         .toBe('var historical = true;\nhistorical = false;');
 });
 
+function earlyGruntFixture(caseInsensitive = false) {
+    fixture('3Dmol-doc-template');
+    write('node_modules/grunt/package.json', { name: 'grunt', main: 'index.js' });
+    write('node_modules/grunt/index.js', 'throw new Error("Grunt tasks should not execute");');
+    write('node_modules/grunt/node_modules/glob/index.js', `
+        exports.sync = (pattern, options) => {
+            if (pattern === '3Dmol/3Dmol.js') return ${caseInsensitive} ? [pattern] : [];
+            if (pattern === '3Dmol/*.js') return ['3Dmol/3dmol.js', '3Dmol/viewer.js'];
+            return require('fs').existsSync(require('path').join(options.cwd, pattern)) ? [pattern] : [];
+        };
+    `);
+    write('Gruntfile.js', `module.exports = grunt => grunt.initConfig({ concat: {
+        pre: {src: ['3Dmol/3Dmol.js', '3Dmol/*.js'], dest: 'build/3Dmol-pre.js'},
+        webGL: {src: ['3Dmol/WebGL/math.js'], dest: 'build/webGL-pre.js'},
+        test: {src: ['missing-test-only.js'], dest: 'build/3Dmol-pre.js'},
+        big: {src: ['js/jquery.js', 'build/webGL-pre.js', 'build/3Dmol-pre.js'], dest: 'build/3Dmol.js'}
+    }});`);
+    write('3Dmol/3dmol.js', 'var bootstrap = true;');
+    write('3Dmol/viewer.js', 'var viewer = true;');
+    write('3Dmol/WebGL/math.js', 'var webgl = true;');
+    write('js/jquery.js', 'var jquery = true;');
+}
+
+test.each([false, true])('early Grunt bundles normalize casing and build only required targets (case-insensitive glob=%s)', insensitive => {
+    earlyGruntFixture(insensitive);
+    const manifest = concatenateLegacy(directory, 'legacy-grunt');
+    const expected = 'var jquery = true;\nvar webgl = true;\nvar bootstrap = true;\nvar viewer = true;';
+    for (const name of ['3Dmol.js', '3Dmol-min.js']) {
+        expect(fs.readFileSync(path.join(directory, 'build', name), 'utf8')).toBe(expected);
+    }
+    expect(manifest.concatenations).toEqual([
+        { output: 'build/webGL-pre.js', inputs: ['3Dmol/WebGL/math.js'] },
+        { output: 'build/3Dmol-pre.js', inputs: ['3Dmol/3dmol.js', '3Dmol/viewer.js'] },
+        { output: 'build/3Dmol.js', inputs: ['js/jquery.js', 'build/webGL-pre.js', 'build/3Dmol-pre.js'] }
+    ]);
+    expect(manifest.adjustments).toContainEqual(expect.stringContaining('tracked filename 3Dmol/3dmol.js'));
+});
+
+test('archived docs reconstruct their same-release library without installation or rendering', () => {
+    earlyGruntFixture();
+    const html = '<!doctype html>\r\n<title>Original archived documentation</title>\r\n';
+    write('doc/index.html', html);
+    write('node_modules/jsdoc/jsdoc.js', 'throw new Error("Archived docs must not be rendered");');
+    const npm = write('bin/npm', `#!${process.execPath}
+        require('fs').writeFileSync('npm-observation.json', JSON.stringify(process.argv.slice(2)));
+        if (process.argv[2] !== '--version') throw new Error('Archived docs must not install dependencies');
+        console.log('8.19.4');
+    `);
+    fs.chmodSync(npm, 0o755);
+    const result = spawnSync(process.execPath, [
+        path.resolve(__dirname, '../../scripts/build_version_docs.cjs'), '--source', directory
+    ], { encoding: 'utf8', cwd: directory,
+        env: { ...process.env, PATH: path.dirname(npm) + path.delimiter + process.env.PATH } });
+    expect(result.status).toBe(0);
+    expect(fs.readFileSync(path.join(directory, 'doc/index.html'), 'utf8')).toBe(html);
+    expect(JSON.parse(fs.readFileSync(path.join(directory, 'npm-observation.json'), 'utf8'))).toEqual(['--version']);
+    expect(fs.readFileSync(path.join(directory, 'build/3Dmol-min.js'), 'utf8'))
+        .toBe('var jquery = true;\nvar webgl = true;\nvar bootstrap = true;\nvar viewer = true;');
+    const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'doc-build-manifest.json'), 'utf8'));
+    expect(manifest).toMatchObject({ profile: 'archived-output', status: 'success', install: 'not-needed',
+        commands: [], suppliedBundles: [], bundles: { kind: 'legacy-concatenation' } });
+    expect(manifest.bundles.concatenations).toHaveLength(3);
+    expect(manifest.documentationPackages).toBeUndefined();
+});
+
 test('rejects missing CLI values instead of treating another flag as a path', () => {
     expect(() => parseArguments(['--source', '--inspect'])).toThrow('Missing value');
     expect(() => parseArguments(['--source', directory, '--unknown'])).toThrow('Unknown argument');

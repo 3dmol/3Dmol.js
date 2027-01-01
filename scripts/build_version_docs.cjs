@@ -233,6 +233,20 @@ function concatenateLegacy(root, profile) {
     const globSync = glob.sync || glob.globSync;
     let patterns;
     const adjustments = [];
+    const concatenations = [];
+    const sourceNames = fs.readdirSync(path.join(root, '3Dmol'));
+    const fixEntryCase = !sourceNames.includes('3Dmol.js') && sourceNames.includes('3dmol.js');
+    let correctedEntryCase = false;
+    const expand = sources => expandSources(root, sources.map(pattern => {
+        // The earliest Gruntfiles used this spelling even though Git tracked
+        // the lowercase file. Normalize before globbing so case-insensitive
+        // hosts also deduplicate it against the later 3Dmol/*.js pattern.
+        if (fixEntryCase && pattern === '3Dmol/3Dmol.js') {
+            correctedEntryCase = true;
+            return '3Dmol/3dmol.js';
+        }
+        return pattern;
+    }), globSync);
     if (profile === 'legacy-grunt') {
         let config;
         // Read the original source ordering without loading plugins or invoking
@@ -246,10 +260,27 @@ function concatenateLegacy(root, profile) {
         const core = targets.find(target => /3Dmol-pre\.js$/.test(target.dest));
         const complete = targets.find(target => /(?:^|\/)3Dmol\.js$/.test(target.dest));
         if (!core || !complete) throw new Error('Unsupported Grunt concatenation layout; supply published bundles');
-        const pre = path.join(root, core.dest);
-        fs.mkdirSync(path.dirname(pre), { recursive: true });
-        fs.writeFileSync(pre, expandSources(root, core.src, globSync)
-            .map(file => fs.readFileSync(path.join(root, file), 'utf8')).join('\n'));
+        const built = new Set();
+        const active = new Set();
+        const buildTarget = target => {
+            if (built.has(target.dest)) return;
+            if (active.has(target.dest)) throw new Error(`Circular Grunt concatenation: ${target.dest}`);
+            active.add(target.dest);
+            for (const input of target.src) {
+                // Follow only required concatenation targets. In particular,
+                // early releases build WebGL separately from the main API.
+                const dependency = targets.find(candidate => candidate.dest === input);
+                if (dependency) buildTarget(dependency);
+            }
+            const inputs = expand(target.src);
+            const output = path.join(root, target.dest);
+            fs.mkdirSync(path.dirname(output), { recursive: true });
+            fs.writeFileSync(output, inputs.map(file => fs.readFileSync(path.join(root, file), 'utf8')).join('\n'));
+            concatenations.push({ output: target.dest, inputs });
+            active.delete(target.dest);
+            built.add(target.dest);
+        };
+        buildTarget(complete);
         patterns = complete.src;
     } else {
         const file = path.join(root, 'gulpfile.js');
@@ -263,14 +294,15 @@ function concatenateLegacy(root, profile) {
         }
         patterns = [...(context.jqsrc || []), ...context.extsrc, ...context.coresrc, ...(context.uisrc || [])];
     }
-    const files = expandSources(root, patterns, globSync);
+    const files = expand(patterns);
     const library = files.map(file => fs.readFileSync(path.join(root, file), 'utf8')).join('\n');
     const directory = path.join(root, 'build');
     fs.mkdirSync(directory, { recursive: true });
     fs.writeFileSync(path.join(directory, '3Dmol.js'), library);
     fs.writeFileSync(path.join(directory, '3Dmol-min.js'), library);
+    if (correctedEntryCase) adjustments.push('Corrected the historical Grunt input 3Dmol/3Dmol.js to the tracked filename 3Dmol/3dmol.js.');
     adjustments.push('Generated an unminified library using the release build source order; 3Dmol-min.js is an unminified alias for historical example URLs.');
-    return { kind: 'legacy-concatenation', inputs: files, adjustments };
+    return { kind: 'legacy-concatenation', inputs: files, ...(concatenations.length ? { concatenations } : {}), adjustments };
 }
 
 function ensureBundles(root, profile, commands) {
@@ -281,6 +313,11 @@ function ensureBundles(root, profile, commands) {
     }
     if (profile.startsWith('legacy-')) return concatenateLegacy(root, profile);
     if (profile === 'archived-output') {
+        // Some early tags committed their documentation and Grunt dependencies,
+        // but no viewer bundle. Build only the library from that same release.
+        if (fs.existsSync(path.join(root, '3Dmol')) && fs.existsSync(path.join(root, 'Gruntfile.js'))) {
+            return concatenateLegacy(root, 'legacy-grunt');
+        }
         throw new Error('Archived documentation has no matching library; supply --bundle-dir');
     }
     const webpack = resolveFrom(root, 'webpack-cli/bin/cli.js');
