@@ -73,8 +73,14 @@ Markdown files and `llms.txt` alongside the HTML, not just the rendered pages.
 
 ## Release archives
 
-The **Versions** navigation link opens `/versions/index.html`. Generate that
-index and isolated release snapshots with `scripts/generate_versions.py`; see
+The **Versions** navigation link uses a relative path to the sibling
+`versions/index.html`: `../versions/index.html` on the homepage and the
+corresponding path from nested API and tutorial pages. The publisher converts
+the logical site paths in `jsdoc.conf.json` for both static and hydrated menus,
+so moving the site into a subdirectory does not change where those links point.
+By default,
+`scripts/generate_versions.py` writes that index and isolated release snapshots
+into `versions/` at the repository's site root. See
 [the versioned documentation guide](../scripts/README-versions.md) for discovery,
 historical build profiles, validation, and publishing. Archives are kept outside
 `doc/`, which the normal documentation build replaces.

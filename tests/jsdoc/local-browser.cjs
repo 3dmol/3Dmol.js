@@ -101,7 +101,18 @@ async function run(browser, baseUrl, label) {
         assert.deepEqual(links.map(link => link.title), ['Documentation', 'Tutorials', 'Versions', 'GitHub'], `${label}: menu links`);
         assert.ok(links.every(link => link.visible), `${label}: menu links must be visible`);
         assert.deepEqual(links.map(link => link.target), ['_self', '_self', '_self', '_blank'], `${label}: menu link targets`);
-        assert.equal(links[2].href, '/versions/index.html', `${label}: Versions must point outside the documentation tree`);
+        assert.ok(!links[2].href.startsWith('/'), `${label}: Versions must be page-relative`);
+        assert.equal(new URL(links[2].href, page.url()).href, new URL('../versions/index.html', baseUrl).href,
+            `${label}: Versions must stay within the same site directory`);
+    }
+
+    async function clickVersionsLink(selector) {
+        const previous = page.url();
+        const links = await page.$$(`${selector} a`);
+        await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), links[2].click()]);
+        assert.equal(page.url(), new URL('../versions/index.html', baseUrl).href);
+        assert.equal(await page.title(), 'Documentation versions');
+        await page.goto(previous, { waitUntil: 'networkidle0' });
     }
 
     async function clickMenuLink(selector, index) {
@@ -145,6 +156,7 @@ async function run(browser, baseUrl, label) {
         await page.waitForSelector('[role="dialog"]', { hidden: true });
 
         await assertMenu(desktopMenu);
+        if (!baseUrl.startsWith('file:')) await clickVersionsLink(desktopMenu);
         await clickMenuLink(desktopMenu, 1);
         await assertStyled();
         assert.ok(await page.$('main'), `${label}: tutorial did not render`);
@@ -155,7 +167,7 @@ async function run(browser, baseUrl, label) {
         assert.equal(await page.$eval(desktopMenu, menu => getComputedStyle(menu).display), 'none',
             `${label}: desktop menu should be hidden on mobile`);
         const mobileMenu = '[role="dialog"] nav[aria-label="Documentation navigation"] > ul:first-child';
-        for (const index of [1, 0]) {
+        for (const index of (baseUrl.startsWith('file:') ? [1, 0] : [2, 1, 0])) {
             await page.click('[data-island="mobile-nav"] button[aria-haspopup="dialog"]');
             await page.waitForSelector(mobileMenu, { visible: true });
             await assertMenu(mobileMenu);
@@ -163,7 +175,8 @@ async function run(browser, baseUrl, label) {
                 `${label}: mobile header overflows`);
             assert.ok(await page.$eval('[role="dialog"]', dialog => dialog.scrollWidth <= dialog.clientWidth),
                 `${label}: mobile menu overflows`);
-            await clickMenuLink(mobileMenu, index);
+            if (index === 2) await clickVersionsLink(mobileMenu);
+            else await clickMenuLink(mobileMenu, index);
         }
         assert.equal(page.url(), new URL('index.html', baseUrl).href, `${label}: mobile Documentation should open the local homepage`);
         await page.setViewport({ width: 1200, height: 900 });
@@ -188,10 +201,15 @@ async function run(browser, baseUrl, label) {
     try {
         browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox', '--enable-unsafe-swiftshader'] });
         await run(browser, pathToFileURL(destination + path.sep).href, 'file://');
-        for (const mount of ['/preview/docs/', '/']) {
+        for (const mount of ['/preview/3dmol/doc/', '/']) {
             server = http.createServer((request, response) => {
                 const url = new URL(request.url, 'http://localhost');
                 if (url.pathname === '/favicon.ico') { response.writeHead(204).end(); return; }
+                if (url.pathname === new URL('../versions/index.html', 'http://localhost' + mount).pathname) {
+                    response.writeHead(200, { 'Content-Type': 'text/html' })
+                        .end('<!doctype html><title>Documentation versions</title><h1>Versions</h1>');
+                    return;
+                }
                 const relative = decodeURIComponent(url.pathname).slice(mount.length);
                 const file = path.resolve(destination, relative);
                 if (!url.pathname.startsWith(mount) || (file !== destination && !file.startsWith(destination + path.sep))) {

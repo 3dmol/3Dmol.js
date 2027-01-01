@@ -47,15 +47,15 @@ test('archives matching runtime and recursively referenced examples without copy
     const report = await run();
     const page = await document('doc/index.html');
     expect(page.title).toBe('Old documentation');
-    expect(page.querySelector('script[src]').getAttribute('src')).toBe('/versions/2.5.5/build/3Dmol-min.js');
-    expect(page.querySelector('script:not([src])').textContent).toContain('/versions/2.5.5/tests/fixture.pdb');
-    expect(page.querySelector('iframe').getAttribute('src')).toBe('/versions/2.5.5/tests/example.html');
-    const viewer = new URL(page.querySelector('a').href, 'https://3dmol.org');
+    expect(page.querySelector('script[src]').getAttribute('src')).toBe('../build/3Dmol-min.js');
+    expect(page.querySelector('script:not([src]):not([data-doc-archive-base])').textContent).toContain('../tests/fixture.pdb');
+    expect(page.querySelector('iframe').getAttribute('src')).toBe('../tests/example.html');
+    const viewer = new URL(page.querySelector('a').href, 'https://3dmol.org/versions/2.5.5/doc/index.html');
     expect(viewer.pathname).toBe('/versions/2.5.5/viewer.html');
-    expect(viewer.searchParams.get('url')).toBe('https://3dmol.org/versions/2.5.5/tests/fixture.pdb');
+    expect(viewer.searchParams.get('url')).toBe('tests/fixture.pdb');
     expect(page.querySelector('pre').textContent).toBe('<script src="https://3Dmol.org/build/3Dmol-min.js"></script>');
     expect(page.querySelector('[data-doc-version]').textContent).toBe('3Dmol.js 2.5.5 · All versions');
-    expect(page.querySelector('[data-doc-version] a').getAttribute('href')).toBe('/versions/');
+    expect(page.querySelector('[data-doc-version] a').getAttribute('href')).toBe('../../index.html');
     expect(await read('build/3Dmol-min.js')).toBe('/* exact release bundle */');
     expect(await read('images/grid.png')).toBe('image bytes');
     expect(await fs.readFile(path.join(source, 'doc/index.html'), 'utf8')).toBe(html);
@@ -87,19 +87,19 @@ test('keeps modern navigation, search props, redirects, and metadata inside a cu
     const page = await document('doc/index.html');
     expect(page.querySelector('[rel="canonical"]').href).toBe('https://docs.example.org/archive/2.5.5/doc/');
     expect(JSON.parse(page.querySelector('[data-island-props]').textContent)).toEqual({
-        basePath: '/archive/2.5.5/doc/', href: '/archive/2.5.5/doc/glviewer/', slug: 'glviewer/index.html', title: '3Dmol.js'
+        basePath: './', href: 'glviewer/index.html', slug: 'glviewer/index.html', title: '3Dmol.js'
     });
-    expect(await read('doc/_assets/runtime.js')).toContain('"/archive/2.5.5/doc/glviewer/"');
+    expect(await read('doc/_assets/runtime.js')).toContain('new URL("doc/glviewer/", globalThis.__3dmolDocArchiveRoot).href');
     expect(await read('doc/_assets/runtime.js')).toContain('const slug="tutorials/code/index.html"');
     const redirect = await document('doc/GLViewer.html');
     const replace = jest.fn();
-    vm.runInNewContext(redirect.querySelector('script').textContent, { location: { replace, hash: '#addmodel' } });
-    expect(replace).toHaveBeenCalledWith('/archive/2.5.5/doc/glviewer/#addmodel');
-    expect(redirect.querySelector('meta').content).toBe('0;url=/archive/2.5.5/doc/glviewer/');
+    vm.runInNewContext(redirect.querySelector('script:not([data-doc-archive-base])').textContent, { location: { replace, hash: '#addmodel' } });
+    expect(replace).toHaveBeenCalledWith('glviewer/#addmodel');
+    expect(redirect.querySelector('meta').content).toBe('0;url=glviewer/index.html');
     expect(await read('doc/llms.txt')).toContain('https://docs.example.org/archive/2.5.5/doc/glviewer/index.md');
     expect(await read('doc/sitemap.xml')).toContain('<loc>https://docs.example.org/archive/2.5.5/doc/glviewer/</loc>');
     const markdown = await read('doc/glviewer/index.md');
-    expect(markdown).toContain('[Home](/archive/2.5.5/doc/index.md)');
+    expect(markdown).toContain('[Home](../index.md)');
     expect(markdown).toContain('`https://3dmol.org/build/3Dmol-min.js`');
     expect(markdown).toContain('```html\n<script src="https://3dmol.org/build/3Dmol-min.js"></script>\n```');
 });
@@ -110,8 +110,8 @@ test('pins CDN runtime requests while leaving external services alone', async ()
         + '<a href="https://example.org/doc/">External</a>');
     await run();
     const page = await document('doc/index.html');
-    expect([...page.querySelectorAll('script')].map(script => script.getAttribute('src'))).toEqual([
-        '/versions/2.5.5/build/3Dmol-min.js', 'https://code.jquery.com/jquery-3.6.3.min.js'
+    expect([...page.querySelectorAll('script[src]')].map(script => script.getAttribute('src'))).toEqual([
+        '../build/3Dmol-min.js', 'https://code.jquery.com/jquery-3.6.3.min.js'
     ]);
     expect(page.querySelector('a').href).toBe('https://example.org/doc/');
 });
@@ -121,7 +121,7 @@ test('preserves historical two-part release labels and links to the shared versi
     await run({ version: '1.01' });
     const page = await document('doc/index.html');
     expect([...page.querySelectorAll('a')].slice(0, 2).map(link => link.getAttribute('href')))
-        .toEqual(['/versions/index.html', '/versions/2.5.5/doc/']);
+        .toEqual(['../../index.html', '../../2.5.5/doc/index.html']);
     expect(page.querySelector('[data-doc-version]').getAttribute('data-doc-version')).toBe('1.01');
 });
 
@@ -129,8 +129,8 @@ test('can mount release directories directly under the site root', async () => {
     await write('doc/index.html', '<script src="/build/3Dmol-min.js"></script><a href="/index.html">Versions</a>');
     await run({ basePath: '/' });
     const page = await document('doc/index.html');
-    expect(page.querySelector('script').getAttribute('src')).toBe('/2.5.5/build/3Dmol-min.js');
-    expect(page.querySelector('a').getAttribute('href')).toBe('/index.html');
+    expect(page.querySelector('script[src]').getAttribute('src')).toBe('../build/3Dmol-min.js');
+    expect(page.querySelector('a').getAttribute('href')).toBe('../../index.html');
 });
 
 test('relocates Markdown viewer query URLs after decoding Markdown punctuation escapes', async () => {
@@ -140,8 +140,8 @@ test('relocates Markdown viewer query URLs after decoding Markdown punctuation e
     const report = await run();
     expect(report.failures).toEqual([]);
     const text = await read('doc/index.md');
-    const url = new URL(text.match(/\]\((.*)\)/)[1], 'https://3dmol.org');
-    expect(url.searchParams.get('url')).toBe('https://3dmol.org/versions/2.5.5/tests/benzene.sdf');
+    const url = new URL(text.match(/\]\((.*)\)/)[1], 'https://3dmol.org/versions/2.5.5/doc/index.md');
+    expect(url.searchParams.get('url')).toBe('tests/benzene.sdf');
     expect(url.searchParams.get('type')).toBe('sdf');
 });
 
@@ -183,4 +183,57 @@ test('requires a release-matched bundle and safe output paths', async () => {
     await expect(run({ basePath: '/versions/../' })).rejects.toThrow('base-path');
     await fs.rm(path.join(source, 'build/3Dmol-min.js'));
     await expect(run()).rejects.toThrow('release build/3Dmol-min.js');
+});
+
+test('loads navigation, styles and deferred script URLs below any site mount', async () => {
+    const html = '<link rel="stylesheet" href="/doc/_assets/theme.css">'
+        + '<a href="/doc/glviewer/">Viewer</a><a href="/versions/index.html">Versions</a>'
+        + '<script src="/doc/_assets/runtime.js"></script>';
+    await write('doc/index.html', html);
+    await write('doc/glviewer/index.html', html);
+    await write('doc/_assets/theme.css', 'body{background:url("/doc/images/grid.png")}');
+    await write('doc/images/grid.png', 'image');
+    await write('doc/_assets/runtime.js', 'globalThis.lookup = () => "/doc/glviewer/";');
+    await run();
+    for (const mount of ['/', '/nested/3dmol/']) {
+        for (const file of ['doc/index.html', 'doc/glviewer/index.html']) {
+            const base = `https://example.org${mount}versions/2.5.5/`;
+            const url = new URL(file, base).href;
+            const page = await document(file);
+            const resolve = value => new URL(value, url).href;
+            expect(resolve(page.querySelector('a').getAttribute('href'))).toBe(base + 'doc/glviewer/index.html');
+            expect(resolve(page.querySelectorAll('a')[1].getAttribute('href'))).toBe(`https://example.org${mount}versions/index.html`);
+            expect(resolve(page.querySelector('[data-doc-version] a').getAttribute('href'))).toBe(`https://example.org${mount}versions/index.html`);
+            const css = resolve(page.querySelector('link').getAttribute('href'));
+            expect(css).toBe(base + 'doc/_assets/theme.css');
+            const image = (await read('doc/_assets/theme.css')).match(/url\("([^"]+)"\)/)[1];
+            expect(new URL(image, css).href).toBe(base + 'doc/images/grid.png');
+            const context = vm.createContext({ URL, document: { baseURI: url } });
+            vm.runInContext(page.querySelector('[data-doc-archive-base]').textContent, context);
+            vm.runInContext(await read('doc/_assets/runtime.js'), context);
+            expect(context.lookup()).toBe(base + 'doc/glviewer/');
+        }
+    }
+});
+
+test('repackages an existing snapshot without duplicating banners or changing the library', async () => {
+    await write('packaging-report.json', JSON.stringify({ version: '2.5.5', basePath: '/versions/' }));
+    await write('doc/index.html', '<script src="/versions/2.5.5/build/3Dmol-min.js"></script>'
+        + '<script src="/versions/2.5.5/doc/_assets/runtime.js"></script>'
+        + '<a href="/versions/2.5.5/doc/glviewer/">Viewer</a>'
+        + '<aside data-doc-version="2.5.5"><a href="/versions/">All versions</a></aside>');
+    await write('doc/glviewer/index.html', '<a href="/versions/index.html">Versions</a>');
+    await write('doc/_assets/runtime.js', 'globalThis.lookup = () => "/versions/2.5.5/doc/glviewer/";');
+    await run();
+    const firstHtml = await read('doc/index.html');
+    const firstRuntime = await read('doc/_assets/runtime.js');
+    const first = destination;
+    destination = path.join(temporary, 'repackaged');
+    const report = await run({ source: first });
+    expect(report.failures).toEqual([]);
+    expect(report.warnings).toEqual([]);
+    expect(await read('doc/index.html')).toBe(firstHtml);
+    expect(await read('doc/_assets/runtime.js')).toBe(firstRuntime);
+    expect((await document('doc/index.html')).querySelectorAll('[data-doc-version]')).toHaveLength(1);
+    expect(await read('build/3Dmol-min.js')).toBe('/* exact release bundle */');
 });

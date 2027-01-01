@@ -55,6 +55,7 @@ async function packageVersionDocs({ source, destination, version, basePath = '/v
     siteUrl = origin.origin;
     basePath = normalizeBasePath(basePath);
     const prefix = basePath + encodeURIComponent(version) + '/';
+    const repackaging = !!(await exists(path.join(source, 'packaging-report.json')));
     const hosts = new Set([...PROJECT_HOSTS, origin.hostname.toLowerCase()]);
     if (!(await exists(path.join(source, 'doc/index.html')))?.isFile()) throw new Error('source is missing doc/index.html');
     if (!(await exists(path.join(source, 'build/3Dmol-min.js')))?.isFile()) throw new Error('source is missing the release build/3Dmol-min.js');
@@ -92,6 +93,11 @@ async function packageVersionDocs({ source, destination, version, basePath = '/v
     await copy('doc', true);
     await copy('build', true);
 
+    function relativeUrl(file, target, directory = false) {
+        const relative = path.posix.relative(path.posix.dirname(file), target) || '.';
+        return relative.split('/').map(encodeURIComponent).join('/') + (directory ? '/' : '');
+    }
+
     function targetFor(value, file, { script = false } = {}) {
         if (!value || /^(?:#|\?|data:|blob:|mailto:|tel:|javascript:)/i.test(value)) return null;
         let parsed;
@@ -111,17 +117,22 @@ async function packageVersionDocs({ source, destination, version, basePath = '/v
             // labels such as "3Dmol.js" in scripts. Those are not URLs relative
             // to the current page. Only relocate explicit URL/path literals.
             if (script && !(/^\.{1,2}\//.test(value) && ASSET_EXTENSION.test(value))
-                && !(value.startsWith('/') && SITE_PATH.test(value.slice(1)))) return null;
-            try { parsed = new URL(value, siteUrl + '/' + file); } catch { return null; }
+                && !(value.startsWith('/') && (SITE_PATH.test(value.slice(1))
+                    || value.startsWith(basePath) || value.startsWith('/versions/')))) return null;
+            try { parsed = new URL(value, siteUrl + (repackaging ? prefix : '/') + file); } catch { return null; }
         }
         let pathname = parsed.pathname;
         // The shared picker and links to other versions deliberately leave the
         // selected snapshot. Do not package them as release-local files.
-        if (pathname === basePath.replace(/\/$/, '')) return null;
-        if (pathname.startsWith(basePath) && !pathname.startsWith(prefix)) {
-            const archivePath = pathname.slice(basePath.length);
-            if (!archivePath || /^(?:index\.html|versions\.json)$/.test(archivePath)
-                || /^[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-+][^/]*)?\//.test(archivePath)) return null;
+        for (const archiveBase of new Set([basePath, '/versions/'])) {
+            const archivePath = pathname === archiveBase.replace(/\/$/, '') ? ''
+                : pathname.startsWith(archiveBase) ? pathname.slice(archiveBase.length) : null;
+            if (archivePath !== null && !pathname.startsWith(prefix)
+                && (!archivePath || /^(?:index\.html|versions\.json)$/.test(archivePath)
+                    || /^[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-+][^/]*)?\//.test(archivePath))) {
+                return { shared: !archivePath || archivePath.endsWith('/') ? archivePath + 'index.html' : archivePath,
+                    query: parsed.search, hash: parsed.hash };
+            }
         }
         if (pathname.startsWith(prefix)) pathname = pathname.slice(prefix.length);
         else pathname = pathname.replace(/^\//, '');
@@ -136,9 +147,13 @@ async function packageVersionDocs({ source, destination, version, basePath = '/v
         return { path: decoded, query: parsed.search, hash: parsed.hash, absolute };
     }
 
-    async function relocate(value, file, { kind = 'navigation', absolute = false, script = false, preserveRelative = false } = {}) {
+    async function relocate(value, file, { kind = 'navigation', absolute = false, script = false, preserveRelative = false, scriptRoot = false } = {}) {
         const target = targetFor(value, file, { script });
         if (!target) return value;
+        if (target.shared) {
+            return (absolute ? siteUrl + basePath + target.shared
+                : relativeUrl(scriptRoot ? 'index.html' : file, '../' + target.shared)) + target.query + target.hash;
+        }
         let relative = target.path;
         let stat = await exists(path.join(source, relative));
         // Older examples were authored relative to a flat documentation page;
@@ -171,16 +186,22 @@ async function packageVersionDocs({ source, destination, version, basePath = '/v
             if (params.has('url')) {
                 const dataUrl = params.get('url');
                 if (/^(?:https?:\/\/|\/)/i.test(dataUrl)) {
-                    const updated = await relocate(dataUrl, file, { kind: 'asset', absolute: true });
+                    const updated = await relocate(dataUrl, relative, { kind: 'asset' });
                     if (updated !== dataUrl) { params.set('url', updated); query = '?' + params.toString(); }
                 }
             }
         }
         const encoded = relative.split('/').map(encodeURIComponent).join('/');
-        return (absolute ? siteUrl : '') + prefix + encoded + query + target.hash;
+        if (absolute) return siteUrl + prefix + encoded + query + target.hash;
+        let directory = stat?.isDirectory() || relative.endsWith('/');
+        if (kind === 'navigation' && directory && (await exists(path.join(source, relative, 'index.html')))?.isFile()) {
+            relative = path.posix.join(relative, 'index.html');
+            directory = false;
+        }
+        return relativeUrl(scriptRoot ? 'index.html' : file, relative, directory) + query + target.hash;
     }
 
-    async function relocateLiterals(text, file) {
+    async function relocateLiterals(text, file, externalScript = false) {
         // Only literal URL values in executable scripts are changed. This is not
         // applied to the rendered source pages or code-example text.
         let result = '', end = 0;
@@ -197,9 +218,16 @@ async function packageVersionDocs({ source, destination, version, basePath = '/v
             // file URL. Leave them to the historical program unchanged.
             if (/\\(?!\/)/.test(raw)) continue;
             const value = raw.replace(/\\\//g, '/');
-            const updated = await relocate(value, file, { kind: 'script-reference', script: true, preserveRelative: true });
+            const updated = await relocate(value, file, {
+                kind: 'script-reference', script: true, preserveRelative: true, scriptRoot: externalScript
+            });
             if (updated === value) continue;
-            result += text.slice(end, match.index) + quote + updated.replace(/\\/g, '\\\\').replace(new RegExp(quote, 'g'), '\\' + quote) + quote;
+            const literal = quote + updated.replace(/\\/g, '\\\\').replace(new RegExp(quote, 'g'), '\\' + quote) + quote;
+            // Browser URL strings in external scripts resolve against the page,
+            // not the script. Capture the snapshot root in each HTML document so
+            // callbacks and scripts shared by nested pages use the same assets.
+            result += text.slice(end, match.index) + (externalScript
+                ? `new URL(${literal}, globalThis.__3dmolDocArchiveRoot).href` : literal);
             end = match.index + match[0].length;
         }
         return result + text.slice(end);
@@ -219,6 +247,7 @@ async function packageVersionDocs({ source, destination, version, basePath = '/v
     async function processHtml(text, file) {
         const dom = new JSDOM(text);
         const document = dom.window.document;
+        for (const node of document.querySelectorAll('[data-doc-version], script[data-doc-archive-base]')) node.remove();
         for (const node of document.querySelectorAll('[href], [src], [poster], [action], [data-href], [data-url], [data-pdb-url]')) {
             if (node.closest('pre, code')) continue;
             for (const name of ['href', 'src', 'poster', 'action', 'data-href', 'data-url', 'data-pdb-url']) {
@@ -241,7 +270,7 @@ async function packageVersionDocs({ source, destination, version, basePath = '/v
                     if (value && typeof value === 'object') return Object.fromEntries(await Promise.all(
                         Object.entries(value).map(async ([name, item]) => [name, await walk(item, name)])));
                     return typeof value === 'string' && /^(?:href|src|url|mdUrl|sourceHref|basePath|searchIndexUrl)$/.test(key || '')
-                        ? relocate(value, file, { kind: 'script-reference', script: true }) : value;
+                        ? relocate(value, file, { kind: key === 'basePath' ? 'script-reference' : 'navigation', script: true }) : value;
                 };
                 try {
                     node.textContent = JSON.stringify(await walk(JSON.parse(node.textContent))).replace(/</g, '\\u003c');
@@ -270,11 +299,16 @@ async function packageVersionDocs({ source, destination, version, basePath = '/v
             banner.setAttribute('style', 'position:fixed;bottom:12px;right:12px;z-index:2147483647;padding:8px 12px;background:#fff;color:#222;border:1px solid #aaa;border-radius:4px;font:14px sans-serif;box-shadow:0 2px 6px #0002');
             banner.append(document.createTextNode(`3Dmol.js ${version} · `));
             const link = document.createElement('a');
-            link.href = basePath;
+            link.href = relativeUrl(file, '../index.html');
             link.textContent = 'All versions';
             banner.append(link);
             document.body.append(banner);
         }
+        const bootstrap = document.createElement('script');
+        bootstrap.setAttribute('data-doc-archive-base', '');
+        bootstrap.textContent = 'globalThis.__3dmolDocArchiveRoot = new URL('
+            + JSON.stringify(relativeUrl(file, '.', true)) + ', document.baseURI).href;';
+        document.head.prepend(bootstrap);
         const output = dom.serialize();
         dom.window.close();
         return output;
@@ -322,7 +356,7 @@ async function packageVersionDocs({ source, destination, version, basePath = '/v
         let updated = text;
         if (/\.html?$/i.test(file)) updated = await processHtml(text, file);
         else if (/\.css$/i.test(file)) updated = await relocateCss(text, file);
-        else if (/\.(?:js|mjs|json)$/i.test(file)) updated = await relocateLiterals(text, file);
+        else if (/\.(?:js|mjs|json)$/i.test(file)) updated = await relocateLiterals(text, file, /\.(?:js|mjs)$/i.test(file));
         else updated = await processText(text, file);
         if (updated !== text) await fs.writeFile(output, updated);
     }

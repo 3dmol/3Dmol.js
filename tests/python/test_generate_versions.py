@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -234,11 +235,15 @@ class PublishingTests(TemporaryRepository):
         self.assertEqual([entry["version"] for entry in index["versions"]], ["2.0.0-rc.1", "1.0.0"])
         self.assertIn('href="1.0.0/doc/index.html"', (self.output / "versions/index.html").read_text())
 
-    def test_index_only_does_not_require_git_node_or_docker(self):
+    def test_default_index_only_uses_site_root_without_build_tools(self):
         self.snapshot(self.release, self.output)
-        with patch.object(versions, "discover_releases", side_effect=AssertionError("Unexpected discovery")):
-            self.assertEqual(versions.main(["--index-only", "--output", str(self.output)]), 0)
+        with patch.object(versions, "ROOT", self.output), \
+                patch.object(versions, "discover_releases", side_effect=AssertionError("Unexpected discovery")):
+            self.assertEqual(versions.main(["--index-only"]), 0)
         self.assertTrue((self.output / "versions/index.html").exists())
+        index = json.loads((self.output / "versions/versions.json").read_text())
+        self.assertEqual(len(index["versions"]), 1)
+        self.assertTrue((self.output / "versions" / index["versions"][0]["url"]).is_file())
 
     def test_failed_release_does_not_hide_successes_or_existing_versions(self):
         self.snapshot(self.release, self.output)
@@ -271,6 +276,115 @@ class PublishingTests(TemporaryRepository):
         self.assertEqual(status, 1)
         self.assertTrue((self.output / "versions/index.html").is_file())
         self.assertEqual(json.loads((self.output / "versions/versions.json").read_text())["versions"], [])
+
+
+class RepackagingTests(TemporaryRepository):
+    def setUp(self):
+        super().setUp()
+        self.commit_sha = self.commit()
+        self.release = versions.Release("1.0.0", "v1.0.0", self.commit_sha, ["v1.0.0"], False, "1.0.0")
+        self.output = self.directory / "output"
+
+    def fixture(self):
+        destination, manifest = self.snapshot(self.release, self.output)
+        (destination / "build").mkdir()
+        (destination / "build/3Dmol-min.js").write_text("original release library")
+        (destination / "doc-reconstructed-package-lock.json").write_text('{"original":"dependency resolutions"}')
+        versions.write_json(destination / "packaging-report.json", {"warnings": ["old navigation warning"]})
+        manifest.update({
+            "build": {"status": "success", "node": "v16.20.2"},
+            "recipeSha256": "original recipe", "createdAt": "original build time",
+            "warnings": ["original build warning", "old navigation warning"],
+            "files": versions.file_hashes(destination),
+        })
+        versions.write_json(destination / "manifest.json", manifest)
+        return destination, manifest
+
+    def package(self, command, **kwargs):
+        self.assertEqual(command[:2], ["node", versions.TOOLS / "package_version_docs.cjs"])
+        source = Path(command[command.index("--source") + 1])
+        destination = Path(command[command.index("--destination") + 1])
+        shutil.copytree(source / "doc", destination / "doc")
+        shutil.copytree(source / "build", destination / "build")
+        (destination / "doc/index.html").write_text('<a href="../../index.html">All versions</a>')
+        versions.write_json(destination / "packaging-report.json", {
+            "warnings": ["current navigation warning"], "failures": []
+        })
+
+    def arguments(self):
+        return ["--repackage", "--output", str(self.output), "--cache", str(self.directory / "cache")]
+
+    def test_repackage_preserves_provenance_and_bundles_without_build_tools(self):
+        destination, original = self.fixture()
+        original_manifest = (destination / "manifest.json").read_bytes()
+        original_index = (destination / "doc/index.html").read_bytes()
+        versions.write_json(self.output / "failures.json", [{"version": "2.0.0", "error": "original build failure"}])
+        original_failures = (self.output / "failures.json").read_bytes()
+        with patch.object(versions, "run", side_effect=self.package) as run, \
+                patch.object(versions, "discover_releases", side_effect=AssertionError("Unexpected Git access")), \
+                patch.object(versions.shutil, "which", side_effect=lambda name: "node" if name == "node" else None), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(versions.main(self.arguments()), 0)
+            self.assertEqual(versions.main(self.arguments()), 0)
+        self.assertEqual(run.call_count, 1, "An unchanged packaging recipe should be reused")
+        updated = json.loads((destination / "manifest.json").read_text())
+        for key in ("sourceCommit", "build", "recipeSha256", "createdAt"):
+            self.assertEqual(updated[key], original[key])
+        self.assertEqual(updated["packagingRecipeSha256"], versions.packaging_recipe_hash())
+        self.assertEqual(updated["previousManifestSha256"], hashlib.sha256(original_manifest).hexdigest())
+        self.assertEqual(updated["warnings"], ["original build warning", "current navigation warning"])
+        self.assertEqual(updated["files"], versions.file_hashes(destination))
+        self.assertEqual((destination / "build/3Dmol-min.js").read_text(), "original release library")
+        self.assertTrue((destination / "doc-reconstructed-package-lock.json").is_file())
+        self.assertEqual((self.output / "failures.json").read_bytes(), original_failures)
+        backups = list((self.directory / "cache/repackage-backups/1.0.0").glob("*.tar.gz"))
+        self.assertEqual(len(backups), 1)
+        with tarfile.open(backups[0]) as tar:
+            self.assertEqual(tar.extractfile("versions/1.0.0/manifest.json").read(), original_manifest)
+            self.assertEqual(tar.extractfile("versions/1.0.0/doc/index.html").read(), original_index)
+        with tarfile.open(self.output / "archives/3dmol-docs-1.0.0.tar.gz") as tar:
+            self.assertEqual(json.load(tar.extractfile("versions/1.0.0/manifest.json")), updated)
+
+    def test_packager_failure_leaves_the_existing_snapshot_unchanged(self):
+        destination, original = self.fixture()
+        with patch.object(versions, "run", side_effect=ValueError("fixture packaging failed")), \
+                patch.object(versions.shutil, "which", return_value="node"), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(versions.main(self.arguments()), 1)
+        self.assertEqual(json.loads((destination / "manifest.json").read_text()), original)
+        self.assertEqual(versions.file_hashes(destination), original["files"])
+        self.assertIn("fixture packaging failed", (self.output / "repackage-failures.json").read_text())
+        self.assertTrue((self.output / "versions/index.html").is_file())
+
+    def test_failed_snapshot_swap_restores_the_original(self):
+        destination, original = self.fixture()
+        original_rename = Path.rename
+
+        def rename(source, target):
+            if source.name == self.release.version and source.parent.name.startswith(".repackage-"):
+                raise OSError("fixture swap failed")
+            return original_rename(source, target)
+
+        with patch.object(versions, "run", side_effect=self.package), \
+                patch.object(versions.shutil, "which", return_value="node"), \
+                patch.object(Path, "rename", rename), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(versions.main(self.arguments()), 1)
+        self.assertEqual(json.loads((destination / "manifest.json").read_text()), original)
+        self.assertEqual(versions.file_hashes(destination), original["files"])
+        self.assertIn("fixture swap failed", (self.output / "repackage-failures.json").read_text())
+
+    def test_locked_output_prevents_repackaging_and_backup_writes(self):
+        destination, original = self.fixture()
+        with versions.output_lock(self.output), \
+                patch.object(versions, "run") as run, \
+                patch.object(versions.shutil, "which", return_value="node"):
+            with self.assertRaisesRegex(ValueError, "Another generator"):
+                versions.main(self.arguments())
+        run.assert_not_called()
+        self.assertEqual(versions.file_hashes(destination), original["files"])
+        self.assertFalse((self.directory / "cache").exists())
+        self.assertFalse((self.output / "repackage-failures.json").exists())
 
 
 if __name__ == "__main__":

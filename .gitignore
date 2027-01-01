@@ -2,6 +2,11 @@
 /nbproject/private/
 /build
 /doc
+/versions/
+/archives/
+/failures.json
+/repackage-failures.json
+/.generate-versions.lock
 script.map
 .externalToolBuilders
 .pydevproject

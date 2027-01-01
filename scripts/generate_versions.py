@@ -242,6 +242,10 @@ def recipe_hash():
     return digest.hexdigest()
 
 
+def packaging_recipe_hash():
+    return hashlib.sha256((TOOLS / "package_version_docs.cjs").read_bytes()).hexdigest()
+
+
 def existing_snapshot(destination, release, base_path, site_url):
     if not destination.exists():
         return None
@@ -340,7 +344,8 @@ def build_release(repo, release, args):
                 "sourceOmissions": ["learning-environment/static"],
                 "engine": args.engine, "containerImageId": image_id,
                 "build": build_metadata, "basePath": args.base_path, "siteUrl": args.site_url,
-                "recipeSha256": recipe_hash(), "warnings": warnings,
+                "recipeSha256": recipe_hash(), "packagingRecipeSha256": packaging_recipe_hash(),
+                "warnings": warnings,
                 "createdAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "files": file_hashes(snapshot),
             }
@@ -348,6 +353,107 @@ def build_release(repo, release, args):
             archive_snapshot(snapshot, archive, release.version)
             snapshot.rename(destination)
     return manifest
+
+
+def repackage_snapshot(destination, args):
+    """Update presentation without rebuilding the historical source or library."""
+    manifest_file = destination / "manifest.json"
+    previous_bytes = manifest_file.read_bytes()
+    previous = json.loads(previous_bytes)
+    version = destination.name
+    if (not TAG_PATTERN.fullmatch(version) or previous.get("version") != version
+            or not isinstance(previous.get("sourceCommit"), str)
+            or not re.fullmatch(r"[0-9a-f]{40,64}", previous["sourceCommit"])):
+        raise ValueError(f"Invalid snapshot identity: {destination}")
+    release = Release(version, previous.get("tag", version), previous["sourceCommit"],
+                      previous.get("aliases", []), bool(previous.get("prerelease")))
+    existing_snapshot(destination, release, args.base_path, args.site_url)
+    archive = args.output / "archives" / f"3dmol-docs-{version}.tar.gz"
+    packaging_hash = packaging_recipe_hash()
+    if previous.get("packagingRecipeSha256") == packaging_hash:
+        print(f"Reusing current packaging for {version}", flush=True)
+        if not archive.exists():
+            archive_snapshot(destination, archive, version)
+        return previous
+
+    print(f"Repackaging {version}", flush=True)
+    previous_hash = hashlib.sha256(previous_bytes).hexdigest()
+    backup = args.cache / "repackage-backups" / version / (previous_hash + ".tar.gz")
+    with tempfile.TemporaryDirectory(prefix=f".repackage-{version}-", dir=destination.parent) as staging:
+        staging = Path(staging)
+        snapshot = staging / version
+        run(["node", TOOLS / "package_version_docs.cjs", "--source", destination,
+             "--destination", snapshot, "--version", version,
+             "--base-path", args.base_path, "--site-url", args.site_url])
+        report = json.loads((snapshot / "packaging-report.json").read_text())
+        if report.get("failures") or not (snapshot / "doc/index.html").is_file():
+            raise ValueError(f"Repackaging produced incomplete documentation for {version}")
+        # Retain provenance files and any previously archived supporting files
+        # which the new packager no longer encounters through a page reference.
+        for relative in previous["files"]:
+            target = snapshot / relative
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(destination / relative, target)
+        old_report = destination / "packaging-report.json"
+        old_warnings = json.loads(old_report.read_text()).get("warnings", []) if old_report.exists() else []
+        warnings = [warning for warning in previous.get("warnings", []) if warning not in old_warnings]
+        warnings += report.get("warnings", [])
+        hashes = file_hashes(snapshot)
+        if any(hashes.get(name) != digest for name, digest in previous["files"].items()
+               if name.startswith("build/")):
+            raise ValueError(f"Repackaging changed the archived library for {version}")
+        manifest = {
+            **previous, "packagingRecipeSha256": packaging_hash,
+            "repackageRecipeSha256": recipe_hash(), "previousManifestSha256": previous_hash,
+            "repackagedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "warnings": warnings, "files": hashes,
+        }
+        write_json(snapshot / "manifest.json", manifest)
+        if backup.exists():
+            with tarfile.open(backup) as tar:
+                member = tar.extractfile(f"versions/{version}/manifest.json")
+                if member is None or hashlib.sha256(member.read()).hexdigest() != previous_hash:
+                    raise ValueError(f"Existing repackaging backup does not match {version}")
+        else:
+            archive_snapshot(destination, backup, version)
+        staged_archive = staging / "archive.tar.gz"
+        archive_snapshot(snapshot, staged_archive, version)
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        old_directory = staging / "previous"
+        destination.rename(old_directory)
+        try:
+            snapshot.rename(destination)
+            staged_archive.replace(archive)
+        except OSError:
+            if destination.exists():
+                shutil.rmtree(destination)
+            old_directory.rename(destination)
+            raise
+    return manifest
+
+
+def repackage_all(args):
+    if not shutil.which("node"):
+        raise ValueError("Node.js is required for the documentation packaging adapter")
+    failures = []
+    with output_lock(args.output):
+        versions = args.output / "versions"
+        versions.mkdir(exist_ok=True)
+        manifests = sorted(path for path in versions.glob("*/manifest.json")
+                           if not path.parent.name.startswith("."))
+        for manifest_file in manifests:
+            try:
+                repackage_snapshot(manifest_file.parent, args)
+            except (OSError, ValueError, KeyError, subprocess.CalledProcessError, tarfile.TarError) as error:
+                message = str(error)
+                print(f"FAILED {manifest_file.parent.name}: {message}", file=sys.stderr, flush=True)
+                failures.append({"version": manifest_file.parent.name, "error": message})
+        # Preserve the separate historical-build failure report.
+        write_json(args.output / "repackage-failures.json", failures)
+        update_index(args.output, args.base_path, args.site_url)
+    print(f"Repackaged/reused: {len(manifests) - len(failures)} release(s); {len(failures)} failure(s). Output: {args.output}")
+    return 1 if failures else 0
 
 
 def update_index(output, base_path, site_url=None):
@@ -368,7 +474,7 @@ def update_index(output, base_path, site_url=None):
             "version", "tag", "sourceCommit", "packageVersion", "prerelease", "createdAt")})
     entries.sort(key=lambda entry: version_key(entry["version"]), reverse=True)
     for entry in entries:
-        entry["url"] = base_path + urllib.parse.quote(entry["version"], safe=".-") + "/doc/index.html"
+        entry["url"] = urllib.parse.quote(entry["version"], safe=".-") + "/doc/index.html"
     stable = next((entry["version"] for entry in entries if not entry["prerelease"]), None)
     write_json(versions / "versions.json", {"schemaVersion": SCHEMA_VERSION, "latest": stable, "versions": entries})
     rows = "\n".join(
@@ -409,10 +515,12 @@ def parse_args(argv=None):
     selection.add_argument("--version", action="append", help="Build a tag or version (repeat to select several)")
     selection.add_argument("--list", action="store_true", help="List discovered releases without building")
     selection.add_argument("--index-only", action="store_true", help="Regenerate the index from completed snapshots in --output")
+    selection.add_argument("--repackage", action="store_true", help="Update packaging of existing snapshots without rebuilding historical sources")
     parser.add_argument("--json", action="store_true", help="Print --list results as JSON")
     parser.add_argument("--include-prereleases", action="store_true")
     parser.add_argument("--repo", type=Path, default=ROOT)
-    parser.add_argument("--output", type=Path, default=ROOT / "tmp/versioned-docs")
+    parser.add_argument("--output", type=Path, default=ROOT,
+                        help="Site root containing versions/ and archives/ (default: repository root)")
     parser.add_argument("--cache", type=Path, default=ROOT / "tmp/versioned-docs-cache")
     parser.add_argument("--fetch", action="store_true", help="Refresh tags from --remote in a separate bare cache")
     parser.add_argument("--remote", default="origin")
@@ -425,6 +533,8 @@ def parse_args(argv=None):
         setattr(args, name, getattr(args, name).resolve())
     if args.offline and args.fetch:
         parser.error("--offline and --fetch cannot be combined")
+    if args.repackage and args.fetch:
+        parser.error("--repackage uses existing snapshots and cannot be combined with --fetch")
     if not args.base_path.startswith("/") or any(part in (".", "..") for part in args.base_path.split("/")) or re.search(r"[?#\\\s]", args.base_path):
         parser.error("--base-path must be an absolute URL path without traversal, whitespace, query, or fragment")
     parts = [part for part in args.base_path.split("/") if part]
@@ -438,6 +548,8 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
+    if args.repackage:
+        return repackage_all(args)
     if args.index_only:
         with output_lock(args.output):
             (args.output / "versions").mkdir(exist_ok=True)

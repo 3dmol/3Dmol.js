@@ -34,6 +34,13 @@ async function makePortable(destination, { basePath = '/doc/', scriptPath }) {
             if (pathname === base || pathname.startsWith(base + '/')) {
                 return relative(explicitPage(pathname.slice(base.length).replace(/^\//, ''))) + suffix;
             }
+            // The archive is outside doc/, but travels with the same site.
+            // Account for both nested API pages and versioned documentation.
+            if (pathname === '/versions' || pathname.startsWith('/versions/')) {
+                const target = pathname === '/versions' || pathname === '/versions/'
+                    ? '/versions/index.html' : pathname;
+                return relative(path.posix.relative(base, target)) + suffix;
+            }
             // Authored examples use sibling build/tests/tutorials directories.
             if (/^\/(build|tests|tutorials)\//.test(pathname)) {
                 return relative('..' + pathname) + suffix;

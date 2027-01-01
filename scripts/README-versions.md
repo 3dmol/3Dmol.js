@@ -5,10 +5,12 @@ snapshot from each tag's source. It uses the documentation generator and templat
 appropriate to that source, rather than rebuilding old APIs with today's template.
 There is no manually maintained list of releases.
 
-The generated site lives separately from the development documentation at `/doc/`:
+By default, output is written into the repository's site root, alongside the
+development documentation at `/doc/`:
 
 ```text
-tmp/versioned-docs/
+<repository root>/
+  doc/
   versions/
     index.html
     versions.json
@@ -30,9 +32,12 @@ tmp/versioned-docs/
 
 Each version includes its matching library and referenced local example assets.
 External data services and third-party resources keep their external URLs.
-The version index lists generated snapshots. Copy the output's `versions/`
-directory to the web server's `/versions/` path, preserving snapshots already
-published there. Keep `/doc/` for development documentation.
+The version index lists generated snapshots. Relative links connect `doc/` and
+`versions/`, so the site can be served at the domain root or within a subdirectory.
+Archive navigation, stylesheets, and scripts also resolve within that directory.
+Include `versions/` when publishing the
+site, preserving snapshots already published there. Keep `/doc/` for development
+documentation.
 The archives preserve each complete snapshot for backup or transfer, and
 `failures.json` records builds that need attention.
 
@@ -64,17 +69,23 @@ python3 scripts/generate_versions.py --all
 python3 scripts/generate_versions.py --fetch --all --include-prereleases
 ```
 
-The default output is `tmp/versioned-docs`. Use `--output PATH` to keep a persistent
-staging site and `--cache PATH` to choose a persistent build cache. `--repo PATH`
-selects another local source repository. The source checkout is not switched to
-historical tags; `--fetch` refreshes the isolated bare cache instead of modifying
-the checkout's refs.
+The default output is the repository root, with snapshots in `versions/`, backups
+in `archives/`, and diagnostics in `failures.json`. `--output PATH` selects another
+site root; the generator creates those same paths underneath it. The build cache
+remains in `tmp/versioned-docs-cache`; use `--cache PATH` to change its location.
+`--repo PATH` selects another local source repository. The source checkout is not
+switched to historical tags; `--fetch` refreshes the isolated bare cache instead
+of modifying the checkout's refs.
+
+For output from the previous default, relocate `versions/`, `archives/`, and
+`failures.json` from `tmp/versioned-docs/` into the repository root, preserving any
+existing snapshots. Their manifests remain valid, so rebuilding is unnecessary.
 
 For another hosting location, supply `--base-path` and `--site-url` consistently:
 
 ```sh
 python3 scripts/generate_versions.py --all \
-  --output /tmp/3dmol-version-site \
+  --output ../3dmol-site \
   --base-path /versions/ \
   --site-url https://3dmol.org
 ```
@@ -123,7 +134,7 @@ is preserved.
 If that publisher's required license sidecar is absent, the builder reconstructs
 it from the release and production-dependency notices and records those sources.
 
-Existing snapshots are immutable. They are reused when their source identity,
+Ordinary build runs treat existing snapshots as immutable. They are reused when their source identity,
 hosting URL, and recorded file checksums match. The build recipe digest is
 recorded for provenance; changing the builder does not rebuild an accepted
 snapshot. Keep the generated metadata with the snapshot so later runs can verify
@@ -153,18 +164,35 @@ After combining accepted snapshots in the same staging directory, rebuild
 builds:
 
 ```sh
-python3 scripts/generate_versions.py --index-only --output tmp/versioned-docs
+python3 scripts/generate_versions.py --index-only
 ```
 
 The current documentation's **Versions** menu and release-documentation link
-point to `/versions/index.html`, outside the current documentation tree. Update
-those links as well if the public archive uses a different base path.
+use relative paths to `versions/index.html`, outside the current documentation
+tree. The paths are calculated separately for each page depth. The HTML index
+and `versions.json` also use relative release links; resolve JSON URLs against
+the URL of `versions.json`. Canonical metadata retains the configured public URL.
 
-To preview the default layout locally, serve the output root and open
+To apply updated packaging rules to existing snapshots without installing old
+dependencies or rebuilding their documentation, run:
+
+```sh
+python3 scripts/generate_versions.py --repackage
+```
+
+This explicit action verifies each snapshot, keeps its source/build provenance,
+updates packaged links and checksums, and regenerates its archive and the index.
+Previous snapshots are backed up under `tmp/versioned-docs-cache/repackage-backups/`.
+Failures are recorded separately in `repackage-failures.json`, preserving the
+historical build report in `failures.json`. Ordinary `--all` runs continue to reuse
+existing snapshots; repeating `--repackage` skips snapshots already packaged with
+the current adapter.
+
+To preview the default layout locally, serve the repository root and open
 `http://localhost:8000/versions/`:
 
 ```sh
-python3 -m http.server 8000 --directory tmp/versioned-docs
+python3 -m http.server 8000
 ```
 
 Before publishing, check a version's API page, tutorial navigation, and a live

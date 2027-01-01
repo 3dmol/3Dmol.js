@@ -55,7 +55,7 @@ jobs:
           DOCS_REQUESTED_VERSION: ${{ inputs.version }}
           DOCS_INCLUDE_PRERELEASES: ${{ inputs.include_prereleases }}
         run: |
-          args=(--output tmp/versioned-docs --engine docker)
+          args=(--engine docker)
           if [[ "$GITHUB_EVENT_NAME" == release ]]; then
             args+=(--version "$DOCS_RELEASE_TAG")
           elif [[ "$DOCS_REQUESTED_VERSION" == all ]]; then
@@ -75,6 +75,10 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: versioned-docs-${{ github.run_id }}-${{ github.run_attempt }}
-          path: tmp/versioned-docs/
+          path: |
+            versions/
+            archives/
+            failures.json
+            repackage-failures.json
           if-no-files-found: warn
           retention-days: 90

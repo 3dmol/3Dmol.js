@@ -58,15 +58,25 @@ test('uses a classic runtime and gives hydrated navigation the same portable URL
     expect(doc.querySelector('script[type="module"]')).toBeNull();
 });
 
-test.each(['/doc/', '/versions/3.0.0/doc/'])('preserves the version archive outside the documentation base %s', async basePath => {
-    const props = { i0: { nav: [{ href: '/versions/index.html', target: '_self' }] } };
-    await write('glviewer/index.html', '<a href="/versions/index.html" target="_self">Versions</a>'
+test.each([
+    ['/doc/', 'index.html', '../versions/index.html'],
+    ['/doc/', 'glviewer/index.html', '../../versions/index.html'],
+    ['/doc/', 'tutorials/home/index.html', '../../../versions/index.html'],
+    ['/versions/3.0.0/doc/', 'index.html', '../../index.html'],
+    ['/versions/3.0.0/doc/', 'glviewer/index.html', '../../../index.html']
+])('makes the archive link portable from %s%s', async (basePath, file, expected) => {
+    const suffix = '?from=docs#releases';
+    const props = { i0: { nav: [{ href: '/versions/index.html' + suffix, target: '_self' }] } };
+    await write(file, `<a href="/versions/index.html${suffix}" target="_self">Versions</a>`
         + `<script type="application/json" data-island-props>${JSON.stringify(props)}</script>`);
     await makePortable(destination, { basePath, scriptPath: '_assets/runtime.js' });
-    const doc = await document('glviewer/index.html');
-    expect(doc.querySelector('a').getAttribute('href')).toBe('/versions/index.html');
+    const doc = await document(file);
+    expect(doc.querySelector('a').getAttribute('href')).toBe(expected + suffix);
     expect(doc.querySelector('a').target).toBe('_self');
-    expect(JSON.parse(doc.querySelector('[data-island-props]').textContent)).toEqual(props);
+    expect(JSON.parse(doc.querySelector('[data-island-props]').textContent).i0.nav[0].href).toBe(expected + suffix);
+    const pageUrl = 'https://example.org/projects/3dmol' + basePath + file;
+    expect(new URL(expected + suffix, pageUrl).href)
+        .toBe('https://example.org/projects/3dmol/versions/index.html' + suffix);
 });
 
 test('preserves legacy member redirects when opened as files', async () => {
