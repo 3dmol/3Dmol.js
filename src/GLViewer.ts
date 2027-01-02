@@ -3083,6 +3083,7 @@ export class GLViewer {
     public zoomTo(sel: AtomSelectionSpec = {}, animationDuration: number = 0, fixedPath: boolean = false) {
         let atoms = this.getAtomsFromSel(sel);
         let atombox = getExtent(atoms);
+        let allatoms = atoms;
         let allbox = atombox;
 
         if (isEmptyObject(sel)) {
@@ -3119,20 +3120,56 @@ export class GLViewer {
                 }
             }
         } else { //include all atoms in slab calculation
-            let allatoms = this.getAtomsFromSel({});
+            allatoms = this.getAtomsFromSel({});
             allbox = getExtent(allatoms);
         }
 
         // use selection for center
         var center = new Vector3(atombox[2][0], atombox[2][1], atombox[2][2]);
 
-        // but all for bounding box
+        // keep at least this much space in view
+        var MAXD = this.config.minimumZoomToDistance || 5;
+
+        const atomRadius = (atom: AtomSpec) => {
+            const model = atom.model !== undefined ? this.models[atom.model] : undefined;
+            return model ? model.getAtomRadius(atom) : 0;
+        };
+
+        // Enclose the visual surface of each atom, not just its center. Shape points
+        // have no model and contribute only their coordinates.
+        var maxExtent = MAXD;
+        var maxRadius = 0;
+        for (var i = 0; i < atoms.length; i++) {
+            var atom = atoms[i];
+            if (!atom) continue;
+            var radius = atomRadius(atom);
+            if (radius > maxRadius)
+                maxRadius = radius;
+            var extent = Math.sqrt(center.distanceToSquared(atom as XYZ)) + radius;
+            if (extent > maxExtent)
+                maxExtent = extent;
+        }
+
+        // When zooming to a subset, slab/fog still encloses all atoms' visual radii.
+        var slabMaxRadius = maxRadius;
+        if (allatoms !== atoms) {
+            for (var i = 0; i < allatoms.length; i++) {
+                var a = allatoms[i];
+                if (!a) continue;
+                var r = atomRadius(a);
+                if (r > slabMaxRadius)
+                    slabMaxRadius = r;
+            }
+        }
+
+        // but all for bounding box; radii can extend past atom centers
         var x = allbox[1][0] - allbox[0][0], y = allbox[1][1]
             - allbox[0][1], z = allbox[1][2] - allbox[0][2];
 
         var maxD = Math.hypot(x, y, z);
         if (maxD < 5)
             maxD = 5;
+        maxD += 2 * slabMaxRadius;
 
         // use full bounding box for slab/fog
         this.slabNear = -maxD / 1.9;
@@ -3145,27 +3182,7 @@ export class GLViewer {
             this.slabFar = Math.max(maxD * 2, 50);
         }
 
-        // keep at least this much space in view
-        var MAXD = this.config.minimumZoomToDistance || 5;
-        // for zoom, use selection box
-        x = atombox[1][0] - atombox[0][0];
-        y = atombox[1][1] - atombox[0][1];
-        z = atombox[1][2] - atombox[0][2];
-        maxD = Math.hypot(x, y, z);
-        if (maxD < MAXD)
-            maxD = MAXD;
-
-        //find the farthest atom from center to get max distance needed for view
-        var maxDsq = MAXD * MAXD;
-        for (var i = 0; i < atoms.length; i++) {
-            if (atoms[i]) {
-                var dsq = center.distanceToSquared(atoms[i] as XYZ);
-                if (dsq > maxDsq)
-                    maxDsq = dsq;
-            }
-        }
-
-        maxD = Math.sqrt(maxDsq) * 2;
+        maxD = maxExtent * 2;
         var finalpos = center.clone().multiplyScalar(-1);
         var finalz = -(maxD * 0.5
             / Math.tan(Math.PI / 180.0 * this.camera.fov / 2) - this.CAMERA_Z);

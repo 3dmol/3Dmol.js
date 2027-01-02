@@ -277,6 +277,35 @@ export class GLModel {
         return r;
     };
 
+    /**
+     * Visual radius in model units of an atom under its current styles: the largest positive
+     * finite radius among its visible sphere, stick, and cross styles. Atoms with only line,
+     * cartoon, hidden, click-only, non-finite, negative, or no styles report 0. Has no side
+     * effects.
+     *
+     * @param {AtomSpec} atom
+     * @return {number}
+     */
+    public getAtomRadius(atom: AtomSpec): number {
+        if (!atom || !atom.style) return 0;
+        const style: AtomStyleSpec = atom.style;
+        let radius = 0;
+        const include = (candidate: number) => {
+            if (Number.isFinite(candidate) && candidate > radius)
+                radius = candidate;
+        };
+        if (style.sphere && !style.sphere.hidden) {
+            include(this.getRadiusFromStyle(atom, style.sphere));
+        }
+        if (style.stick && !style.stick.hidden) {
+            include(style.stick.radius || this.defaultStickRadius);
+        }
+        if (style.cross && !style.cross.hidden) {
+            include(this.getRadiusFromStyle(atom, style.cross));
+        }
+        return radius;
+    };
+
     // cross drawing
 
     /**
