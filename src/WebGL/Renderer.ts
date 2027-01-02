@@ -98,6 +98,9 @@ export class Renderer {
   private _oldDepthWrite = -1;
   private _oldPolygonOffset = null;
   private _oldLineWidth = null;
+  /** Passes that draw themselves (GLViewer.addOwnPass); none by default. Each is called once a frame after the opaque objects, with the frame's
+   * framebuffer (colour and depth) bound, so what it draws meets the scene's depth. */
+  ownPasses: Array<(info: { gl: WebGLRenderingContext | WebGL2RenderingContext, framebuffer: WebGLFramebuffer | null, viewport: Int32Array }) => void> = [];
   private _viewportWidth = 0;
   private _viewportHeight = 0;
   private _currentWidth = 0;
@@ -1113,6 +1116,8 @@ export class Renderer {
       }
       if (this._oitUnavailable) this.fallbackWeightedTransparency();
     }
+
+    if (this.ownPasses.length) this.renderOwnPasses();
 
     // Render embedded labels (sprites)
     this.renderSprites(scene, camera, false);
@@ -3286,6 +3291,105 @@ void main() {
             object
           );
         }
+      }
+    }
+  }
+
+  /** Restore the renderer's drawing state after each external pass, including a
+   * failed pass. Passes own their GL resources and must finish active operations;
+   * restoring bindings cannot repair changes to renderer-owned GL objects. */
+  private renderOwnPasses() {
+    const gl = this._gl;
+    const gl2 = this.isWebGL1() ? null : gl as WebGL2RenderingContext;
+    const vertexArrays = gl2 ? null : gl.getExtension('OES_vertex_array_object');
+    const drawBuffers = gl2 ? null : gl.getExtension('WEBGL_draw_buffers');
+    const framebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    const viewport = gl.getParameter(gl.VIEWPORT);
+    const scissorEnabled = gl.isEnabled(gl.SCISSOR_TEST);
+    const ditherEnabled = gl.isEnabled(gl.DITHER);
+    // Reading back GL state can stall the page until the GPU process answers, so
+    // what is known here is set, not read: the scissor is always the viewport, the
+    // clear colour is the one this frame began with, and setTexture sets the pixel
+    // store before every upload, so its defaults will do.
+    const clearScale = this._transparencyMode === 'single' || this._premultipliedScene ? this._clearAlpha : 1;
+    const attributes = gl.getParameter(gl.MAX_VERTEX_ATTRIBS);
+    const textureUnits = gl2 ? gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS) : 0;
+    const pixelStoreZero = [
+      gl.UNPACK_FLIP_Y_WEBGL, gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,
+      ...(gl2 ? [gl2.PACK_ROW_LENGTH, gl2.PACK_SKIP_PIXELS, gl2.PACK_SKIP_ROWS,
+        gl2.UNPACK_ROW_LENGTH, gl2.UNPACK_IMAGE_HEIGHT, gl2.UNPACK_SKIP_PIXELS,
+        gl2.UNPACK_SKIP_ROWS, gl2.UNPACK_SKIP_IMAGES] : [])
+    ];
+
+    const restore = () => {
+      // A pass may have used its own VAO, or changed arrays unknown to our cache
+      // on the default VAO. Geometry is rebound on the next renderer draw.
+      if (gl2) gl2.bindVertexArray(null);
+      else vertexArrays?.bindVertexArrayOES(null);
+      for (let i = 0; i < attributes; i++) {
+        gl.disableVertexAttribArray(i);
+        this._extInstanced?.vertexAttribDivisorANGLE(i, 0);
+      }
+      this._enabledAttributes = {};
+      this._currentGeometryGroupHash = -1;
+      this._currentProgram = this._currentCamera = null;
+      this._currentMaterialId = -1;
+      this._oldDepthWrite = this._oldDepthTest = -1;
+      this._oldDoubleSided = this._oldFlipSided = -1;
+      this._oldLineWidth = this._oldPolygonOffset = null;
+      this._lightsNeedUpdate = true;
+
+      this.setDefaultGLState();
+      gl.depthMask(true);
+      gl.colorMask(true, true, true, true);
+      gl.depthRange(0, 1);
+      gl.disable(gl.STENCIL_TEST);
+      gl.disable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(0, 0);
+      gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+      gl.disable(gl.SAMPLE_COVERAGE);
+      if (ditherEnabled) gl.enable(gl.DITHER); else gl.disable(gl.DITHER);
+      // Keep the frame's premultiplied clear colour and its offscreen/grid clip.
+      gl.clearColor(this._clearColor.r * clearScale, this._clearColor.g * clearScale,
+        this._clearColor.b * clearScale, this._clearAlpha);
+      if (scissorEnabled) gl.enable(gl.SCISSOR_TEST); else gl.disable(gl.SCISSOR_TEST);
+      gl.scissor(viewport[0], viewport[1], viewport[2], viewport[3]);
+      gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+
+      if (gl2) {
+        gl2.disable(gl2.RASTERIZER_DISCARD);
+        // Samplers override texture parameters; PBOs and pixel-store offsets
+        // change subsequent label/volume uploads and exact-mode depth readback.
+        for (let i = 0; i < textureUnits; i++) gl2.bindSampler(i, null);
+        gl2.bindBuffer(gl2.PIXEL_PACK_BUFFER, null);
+        gl2.bindBuffer(gl2.PIXEL_UNPACK_BUFFER, null);
+      }
+      for (const parameter of pixelStoreZero) gl.pixelStorei(parameter, 0);
+      gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
+      gl.activeTexture(gl.TEXTURE0);
+
+      // Both our offscreen target and the canvas are reused later in the frame.
+      // Re-enable their colour output if a pass selected NONE for either one.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (gl2) { gl2.drawBuffers([gl.BACK]); gl2.readBuffer(gl.BACK); }
+      else drawBuffers?.drawBuffersWEBGL([gl.BACK]);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      if (framebuffer) {
+        if (gl2) { gl2.drawBuffers([gl.COLOR_ATTACHMENT0]); gl2.readBuffer(gl.COLOR_ATTACHMENT0); }
+        else drawBuffers?.drawBuffersWEBGL([gl.COLOR_ATTACHMENT0]);
+      }
+    };
+
+    // Registration changes are only supported between frames, not inside a pass.
+    for (const pass of this.ownPasses) {
+      try {
+        pass({ gl, framebuffer, viewport: new Int32Array(viewport) });
+      } catch (e) {
+        console.error('3Dmol: an own pass failed', e);
+      } finally {
+        restore();
       }
     }
   }
